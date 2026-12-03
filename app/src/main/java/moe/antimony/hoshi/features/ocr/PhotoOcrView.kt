@@ -3,9 +3,11 @@ package moe.antimony.hoshi.features.ocr
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.ActivityNotFoundException
+import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.net.Uri
+import android.view.MotionEvent
 import android.webkit.WebView
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -27,6 +29,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Cloud
+import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.PhotoLibrary
@@ -49,6 +53,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -102,6 +107,7 @@ import moe.antimony.hoshi.features.reader.ReaderLookupPopupBridgeCallbackHolder
 import moe.antimony.hoshi.features.reader.ReaderLookupPopupBridgeCallbacks
 import moe.antimony.hoshi.features.reader.ReaderLookupPopupBridgeMessage
 import moe.antimony.hoshi.features.reader.ReaderLookupPopupFramePayload
+import moe.antimony.hoshi.features.reader.ReaderLookupPopupFrameRect
 import moe.antimony.hoshi.features.reader.ReaderLookupPopupIframeSync
 import moe.antimony.hoshi.features.reader.ReaderLookupPopupResourceHandler
 import moe.antimony.hoshi.features.reader.ReaderLookupPopupViewport
@@ -136,6 +142,7 @@ internal fun PhotoOcrView(
     val viewModel: PhotoOcrViewModel = hiltViewModel()
     val ankiViewModel: AnkiViewModel = hiltViewModel()
 
+    val engineMode by viewModel.engineMode.collectAsStateWithLifecycle()
     val modelState by viewModel.modelState.collectAsStateWithLifecycle()
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val ankiUiState by ankiViewModel.uiState.collectAsStateWithLifecycle()
@@ -151,6 +158,7 @@ internal fun PhotoOcrView(
 
     var capturePath by rememberSaveable { mutableStateOf<String?>(null) }
     var pickedUriString by rememberSaveable { mutableStateOf<String?>(null) }
+    var photoLoadNonce by rememberSaveable { mutableIntStateOf(0) }
     var bitmap by remember { mutableStateOf<Bitmap?>(null) }
     var launchError by remember { mutableStateOf<String?>(null) }
     var showBoxes by rememberSaveable { mutableStateOf(true) }
@@ -181,6 +189,16 @@ internal fun PhotoOcrView(
         if (saved) {
             pickedUriString = null
             capturePath = captureFile.absolutePath
+            photoLoadNonce += 1
+        }
+    }
+
+    val galleryFallbackLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        launchError = null
+        if (uri != null) {
+            capturePath = null
+            pickedUriString = uri.toString()
+            photoLoadNonce += 1
         }
     }
 
@@ -189,6 +207,7 @@ internal fun PhotoOcrView(
         if (uri != null) {
             capturePath = null
             pickedUriString = uri.toString()
+            photoLoadNonce += 1
         }
     }
 
@@ -232,7 +251,11 @@ internal fun PhotoOcrView(
         try {
             galleryLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
         } catch (_: ActivityNotFoundException) {
-            launchError = decodeFailedText
+            try {
+                galleryFallbackLauncher.launch("image/*")
+            } catch (_: ActivityNotFoundException) {
+                launchError = decodeFailedText
+            }
         }
     }
 
@@ -257,7 +280,7 @@ internal fun PhotoOcrView(
         }
     }
 
-    LaunchedEffect(capturePath, pickedUriString, contentLanguageProfile.composeLocaleTag) {
+    LaunchedEffect(capturePath, pickedUriString, photoLoadNonce, contentLanguageProfile.composeLocaleTag, engineMode) {
         val decoded = when {
             capturePath != null -> withContext(Dispatchers.IO) { decodeCapture(File(capturePath!!)) }
             pickedUriString != null -> withContext(Dispatchers.IO) {
@@ -281,6 +304,9 @@ internal fun PhotoOcrView(
         bitmap = decoded
         if (previous != null && previous !== decoded && !previous.isRecycled) {
             previous.recycle()
+        }
+        if (engineMode == OcrEngineMode.OFFLINE_LOCAL && modelState !is OcrModelState.Ready) {
+            return@LaunchedEffect
         }
         viewModel.recognizePhoto(
             bitmap = decoded,
@@ -584,6 +610,32 @@ internal fun PhotoOcrView(
                     }
                 },
                 actions = {
+                    IconButton(
+                        onClick = {
+                            val next = if (engineMode == OcrEngineMode.GOOGLE_LENS) {
+                                OcrEngineMode.OFFLINE_LOCAL
+                            } else {
+                                OcrEngineMode.GOOGLE_LENS
+                            }
+                            viewModel.setEngineMode(next)
+                        },
+                        modifier = Modifier.testTag("photo_ocr_engine_toggle_button"),
+                    ) {
+                        Icon(
+                            imageVector = if (engineMode == OcrEngineMode.GOOGLE_LENS) {
+                                Icons.Rounded.Cloud
+                            } else {
+                                Icons.Rounded.CloudOff
+                            },
+                            contentDescription = stringResource(
+                                if (engineMode == OcrEngineMode.GOOGLE_LENS) {
+                                    R.string.photo_ocr_engine_cloud
+                                } else {
+                                    R.string.photo_ocr_engine_offline
+                                },
+                            ),
+                        )
+                    }
                     if (bitmap != null) {
                         IconButton(
                             onClick = { showBoxes = !showBoxes },
@@ -627,7 +679,7 @@ internal fun PhotoOcrView(
             val canvasHeight = with(density) { maxHeight.toPx() }
             val currentBitmap = bitmap
 
-            if (modelState !is OcrModelState.Ready) {
+            if (engineMode == OcrEngineMode.OFFLINE_LOCAL && modelState !is OcrModelState.Ready) {
                 PhotoOcrModelSetupCard(
                     state = modelState,
                     onDownload = viewModel::downloadModels,
@@ -729,6 +781,7 @@ internal fun PhotoOcrView(
                     PhotoOcrPopupHost(
                         callbackHolder = bridgeCallbackHolder,
                         resourceHandler = resourceHandler,
+                        popupFrames = iframePayloads.map { it.frame },
                         onWebViewChanged = { popupWebView = it },
                         modifier = Modifier.fillMaxSize(),
                     )
@@ -892,22 +945,46 @@ private fun PhotoOcrPickerLanding(
     }
 }
 
+private class PassThroughPopupWebView(context: Context) : HoshiWebView(context) {
+    var popupFramesDp: List<ReaderLookupPopupFrameRect> = emptyList()
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+            val density = resources.displayMetrics.density.coerceAtLeast(1f)
+            val xDp = ev.x / density
+            val yDp = ev.y / density
+            val insidePopup = popupFramesDp.any { frame ->
+                xDp >= frame.left &&
+                    xDp <= frame.left + frame.width &&
+                    yDp >= frame.top &&
+                    yDp <= frame.top + frame.height
+            }
+            if (!insidePopup) {
+                return false
+            }
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+}
+
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 private fun PhotoOcrPopupHost(
     callbackHolder: ReaderLookupPopupBridgeCallbackHolder,
     resourceHandler: ReaderLookupPopupResourceHandler,
+    popupFrames: List<ReaderLookupPopupFrameRect>,
     onWebViewChanged: (WebView) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     AndroidView(
         modifier = modifier,
         factory = { viewContext ->
-            HoshiWebView(viewContext).apply {
+            PassThroughPopupWebView(viewContext).apply {
                 applyHoshiWebViewSecurityDefaults()
                 isVerticalScrollBarEnabled = false
                 isHorizontalScrollBarEnabled = false
                 setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                popupFramesDp = popupFrames
                 ReaderLookupPopupWebBridge.install(this, callbackHolder)
                 webViewClient = LookupPopupIframeWebViewClient(resourceHandler)
                 loadDataWithBaseURL(
@@ -921,6 +998,7 @@ private fun PhotoOcrPopupHost(
             }
         },
         update = { webView ->
+            webView.popupFramesDp = popupFrames
             webView.webViewClient = LookupPopupIframeWebViewClient(resourceHandler)
             onWebViewChanged(webView)
         },

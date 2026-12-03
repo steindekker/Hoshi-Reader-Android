@@ -8,6 +8,7 @@ Release notes before v1.3.0 are in [CHANGELOG_ARCHIVE.md](CHANGELOG_ARCHIVE.md).
 ### Added
 
 - Snap a photo or pick an image from your gallery in the Dictionary tab to recognize Japanese text on-device, tap words for instant dictionary lookup, and create Hoshi Anki cards with the cropped image attached.
+- Share the offline word-audio database, enrichment pack, and sentence pitch model read-only with sibling Hoshi Suite apps signed with the same key (such as Chimahon) so they can open them in place without duplicating storage.
 
 ## [v1.7.0] - 2026-11-25
 

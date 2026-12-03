@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.os.Build
 import android.util.Log
 import chimahon.local.ocr.LensEngine
+import chimahon.ocr.LensClient
 import chimahon.ocr.MergeConfig
 import chimahon.ocr.OcrLanguage
 import chimahon.ocr.OwOCRMerger
@@ -28,6 +29,11 @@ import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.Request
 
+internal enum class OcrEngineMode {
+    GOOGLE_LENS,
+    OFFLINE_LOCAL,
+}
+
 internal sealed interface OcrModelState {
     data object UnsupportedAbi : OcrModelState
     data object NotDownloaded : OcrModelState
@@ -41,12 +47,23 @@ internal class OcrModelRepository @Inject constructor(
     @param:ApplicationContext private val context: Context,
 ) {
     private val httpClient = OkHttpClient.Builder().followRedirects(true).build()
+    private val lensClient = LensClient(httpClient = httpClient)
     private val downloadMutex = Mutex()
     private val ocrMutex = Mutex()
     private var lensEngine: LensEngine? = null
 
+    private val _engineMode = MutableStateFlow(OcrEngineMode.GOOGLE_LENS)
+    val engineMode: StateFlow<OcrEngineMode> = _engineMode.asStateFlow()
+
     private val _modelState = MutableStateFlow(initialState())
     val modelState: StateFlow<OcrModelState> = _modelState.asStateFlow()
+
+    fun setEngineMode(mode: OcrEngineMode) {
+        _engineMode.value = mode
+        if (mode == OcrEngineMode.OFFLINE_LOCAL) {
+            refreshState()
+        }
+    }
 
     fun refreshState() {
         if (_modelState.value is OcrModelState.Downloading) return
@@ -148,11 +165,32 @@ internal class OcrModelRepository @Inject constructor(
     }
 
     suspend fun recognize(bitmap: Bitmap, language: OcrLanguage): List<OcrTextBlock> = ocrMutex.withLock {
+        if (_engineMode.value == OcrEngineMode.GOOGLE_LENS) {
+            val cloudResult = runCatching {
+                lensClient.getDebugOcrData(bitmap = bitmap, language = language)
+                    .mergedResults
+                    .toOcrTextBlocks(language.bcp47)
+            }
+            if (cloudResult.isSuccess) {
+                return@withLock cloudResult.getOrThrow()
+            }
+            val abi = supportedAbi()
+            if (abi != null && isLensInstalled(abi)) {
+                Log.w(TAG, "Cloud Google Lens failed; falling back to offline OCR", cloudResult.exceptionOrNull())
+                return@withLock recognizeOfflineLocked(bitmap, language)
+            }
+            throw cloudResult.exceptionOrNull() ?: IllegalStateException("Google Lens OCR failed")
+        }
+
         val abi = supportedAbi() ?: return@withLock emptyList()
         if (!isLensInstalled(abi)) {
             _modelState.value = OcrModelState.NotDownloaded
             return@withLock emptyList()
         }
+        recognizeOfflineLocked(bitmap, language)
+    }
+
+    private suspend fun recognizeOfflineLocked(bitmap: Bitmap, language: OcrLanguage): List<OcrTextBlock> =
         withContext(Dispatchers.Default) {
             val engine = lensEngine ?: LensEngine(context.applicationContext).also { lensEngine = it }
             val lines = engine.recognizeBitmap(bitmap)
@@ -169,7 +207,6 @@ internal class OcrModelRepository @Inject constructor(
             )
             merged.toOcrTextBlocks(language.bcp47)
         }
-    }
 
     private fun resolveLatestReleaseVersion(): String? = runCatching {
         val request = Request.Builder()

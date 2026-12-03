@@ -3,8 +3,11 @@ package moe.antimony.hoshi.features.ocr
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.net.Uri
+import android.os.Build
+import android.util.Log
 import androidx.core.content.FileProvider
 import androidx.exifinterface.media.ExifInterface
 import chimahon.ocr.OcrLanguage
@@ -100,19 +103,54 @@ internal fun decodePhotoUri(
     uri: Uri,
     maxDimension: Int = OCR_PHOTO_MAX_DIMENSION,
 ): Bitmap? {
-    val resolver = context.contentResolver
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) } ?: return null
-    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-
-    val options = BitmapFactory.Options().apply {
-        inSampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight, maxDimension)
-        inPreferredConfig = Bitmap.Config.ARGB_8888
+    // API 28+ ImageDecoder natively handles HEIC/HEIF/AVIF/Ultra-HDR/WebP/JPEG/PNG and EXIF rotation
+    // in a single pass without reopening content URIs (some gallery pickers disallow reopening).
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        val decoded = runCatching {
+            val source = ImageDecoder.createSource(context.contentResolver, uri)
+            ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                val w = info.size.width
+                val h = info.size.height
+                val factor = scaleDownFactor(w, h, maxDimension)
+                if (factor < 1f) {
+                    decoder.setTargetSize(
+                        (w * factor).toInt().coerceAtLeast(1),
+                        (h * factor).toInt().coerceAtLeast(1),
+                    )
+                }
+            }
+        }.onFailure { error ->
+            Log.w("OcrPhotoProcessor", "ImageDecoder failed for $uri, falling back to temp copy", error)
+        }.getOrNull()
+        if (decoded != null) {
+            return ensureArgb8888(decoded)
+        }
     }
-    val decoded = resolver.openInputStream(uri)?.use {
-        BitmapFactory.decodeStream(it, null, options)
-    } ?: return null
-    return finalizeDecodedBitmap(decoded, maxDimension, exifRotationDegrees(context, uri))
+
+    // Fallback: copy stream once to a temp file so bounds + decode + EXIF work reliably.
+    val tempFile = File(context.cacheDir, "ocr-captures/gallery_pick_temp.img").apply {
+        parentFile?.mkdirs()
+    }
+    return try {
+        val copied = context.contentResolver.openInputStream(uri)?.use { input ->
+            FileOutputStream(tempFile).use { output -> input.copyTo(output) }
+            true
+        } ?: false
+        if (!copied) null else decodeCapture(tempFile, maxDimension)
+    } catch (e: Exception) {
+        Log.w("OcrPhotoProcessor", "Failed to decode gallery URI $uri", e)
+        null
+    } finally {
+        tempFile.delete()
+    }
+}
+
+private fun ensureArgb8888(bitmap: Bitmap): Bitmap {
+    if (bitmap.config == Bitmap.Config.ARGB_8888) return bitmap
+    val converted = bitmap.copy(Bitmap.Config.ARGB_8888, false) ?: return bitmap
+    bitmap.recycle()
+    return converted
 }
 
 private fun finalizeDecodedBitmap(

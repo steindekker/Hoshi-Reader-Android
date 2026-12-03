@@ -1449,4 +1449,6 @@
     <string name="photo_ocr_download_models">下载 OCR 模型</string>
     <string name="photo_ocr_downloading_models">正在下载 OCR 模型…</string>
     <string name="photo_ocr_unsupported_device">本地 OCR 仅支持 ARM 设备。</string>
+    <string name="photo_ocr_engine_cloud">Google Lens（在线）</string>
+    <string name="photo_ocr_engine_offline">本地 OCR（离线）</string>
 </resources>

@@ -1483,4 +1483,6 @@
     <string name="photo_ocr_download_models">Download OCR models</string>
     <string name="photo_ocr_downloading_models">Downloading OCR models…</string>
     <string name="photo_ocr_unsupported_device">On-device OCR is only supported on ARM devices.</string>
+    <string name="photo_ocr_engine_cloud">Google Lens (online)</string>
+    <string name="photo_ocr_engine_offline">On-device OCR (offline)</string>
 </resources>

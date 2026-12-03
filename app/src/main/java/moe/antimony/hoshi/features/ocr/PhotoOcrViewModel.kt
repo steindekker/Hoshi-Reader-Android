@@ -51,6 +51,7 @@ internal class PhotoOcrViewModel @Inject constructor(
     @param:IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) : ViewModel() {
 
+    val engineMode: StateFlow<OcrEngineMode> = ocrModelRepository.engineMode
     val modelState: StateFlow<OcrModelState> = ocrModelRepository.modelState
 
     private val _uiState = MutableStateFlow(PhotoOcrUiState())
@@ -78,6 +79,10 @@ internal class PhotoOcrViewModel @Inject constructor(
                 _uiState.update { it.copy(audioSettings = settings) }
             }
         }
+    }
+
+    fun setEngineMode(mode: OcrEngineMode) {
+        ocrModelRepository.setEngineMode(mode)
     }
 
     fun downloadModels() {
