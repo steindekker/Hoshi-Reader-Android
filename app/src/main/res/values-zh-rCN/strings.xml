@@ -1434,4 +1434,19 @@
     <string name="reader_count_words" comment="Reader progress count unit">词</string>
     <string name="reader_count_pages" comment="Reader progress count unit">页</string>
     <string name="reader_page_measurement_failed">无法计算阅读页数</string>
+    <string name="photo_ocr_title">拍照查词</string>
+    <string name="photo_ocr_take_photo">拍照</string>
+    <string name="photo_ocr_pick_photo">选择图片</string>
+    <string name="photo_ocr_picker_hint">拍摄照片或从相册选择图片，点击文字即可查词并制作 Anki 卡片。</string>
+    <string name="photo_ocr_finding_text">正在识别文字…</string>
+    <string name="photo_ocr_no_text">未在图片中识别到文字</string>
+    <string name="photo_ocr_image_failed">无法读取图片</string>
+    <string name="photo_ocr_camera_unavailable">没有可用的相机应用</string>
+    <string name="photo_ocr_camera_permission_denied">需要相机权限才能拍照</string>
+    <string name="photo_ocr_toggle_boxes">切换文本框显示</string>
+    <string name="photo_ocr_models_title">本地 OCR 模型</string>
+    <string name="photo_ocr_models_description">首次使用需下载离线 OCR 模型，之后即可无需联网识别照片中的文字。</string>
+    <string name="photo_ocr_download_models">下载 OCR 模型</string>
+    <string name="photo_ocr_downloading_models">正在下载 OCR 模型…</string>
+    <string name="photo_ocr_unsupported_device">本地 OCR 仅支持 ARM 设备。</string>
 </resources>

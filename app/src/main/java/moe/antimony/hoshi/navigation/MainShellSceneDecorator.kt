@@ -32,6 +32,7 @@ internal fun appRouteUsesMainShell(route: AppRoute): Boolean = when (route) {
     AppRoute.SettingsRoute,
     -> true
     is AppRoute.ReaderRoute,
+    AppRoute.PhotoOcrRoute,
     AppRoute.StatisticsSettingsRoute,
     is AppRoute.StatisticsBookRoute,
     is AppRoute.SettingsDetailRoute,

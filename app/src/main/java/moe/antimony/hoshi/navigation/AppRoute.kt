@@ -16,6 +16,9 @@ sealed interface AppRoute : NavKey {
     data object DictionaryRoute : AppRoute
 
     @Serializable
+    data object PhotoOcrRoute : AppRoute
+
+    @Serializable
     data object LiveRoute : AppRoute
 
     @Serializable

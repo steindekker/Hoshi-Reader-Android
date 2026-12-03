@@ -1468,4 +1468,19 @@
     <string name="reader_count_words" comment="Reader progress count unit">Words</string>
     <string name="reader_count_pages" comment="Reader progress count unit">Pages</string>
     <string name="reader_page_measurement_failed">Could not calculate reader pages</string>
+    <string name="photo_ocr_title">Photo lookup</string>
+    <string name="photo_ocr_take_photo">Take photo</string>
+    <string name="photo_ocr_pick_photo">Pick photo</string>
+    <string name="photo_ocr_picker_hint">Snap a photo or pick one from your gallery to tap words and mine Anki cards.</string>
+    <string name="photo_ocr_finding_text">Recognizing text…</string>
+    <string name="photo_ocr_no_text">No text found in this photo</string>
+    <string name="photo_ocr_image_failed">Could not read photo</string>
+    <string name="photo_ocr_camera_unavailable">No camera app available</string>
+    <string name="photo_ocr_camera_permission_denied">Camera permission is required to take a photo</string>
+    <string name="photo_ocr_toggle_boxes">Toggle text boxes</string>
+    <string name="photo_ocr_models_title">On-device OCR models</string>
+    <string name="photo_ocr_models_description">Download the offline OCR models once to recognize Japanese text on photos without an internet connection.</string>
+    <string name="photo_ocr_download_models">Download OCR models</string>
+    <string name="photo_ocr_downloading_models">Downloading OCR models…</string>
+    <string name="photo_ocr_unsupported_device">On-device OCR is only supported on ARM devices.</string>
 </resources>

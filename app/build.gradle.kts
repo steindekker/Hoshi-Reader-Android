@@ -181,7 +181,7 @@ android {
         buildConfigField("String", "HOSHI_SETUP_TOKEN", "\"$hoshiSetupToken\"")
         externalNativeBuild {
             cmake {
-                targets += listOf("hoshidicts_jni", "hoshilocalaudio_jni")
+                targets += listOf("hoshidicts_jni", "hoshilocalaudio_jni", "lens_asset_init")
             }
         }
     }
@@ -274,6 +274,7 @@ dependencies {
     implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.coil.compose)
     implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.exifinterface)
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.androidx.lifecycle.process)
     implementation(libs.androidx.lifecycle.runtime.compose)

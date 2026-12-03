@@ -21,4 +21,7 @@
     <cache-path
         name="diagnostics_exports"
         path="diagnostics-exports/" />
+    <cache-path
+        name="ocr_captures"
+        path="ocr-captures/" />
 </paths>

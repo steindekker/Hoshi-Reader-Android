@@ -18,6 +18,7 @@ class AppRouteTest {
             "MainRoute",
             "BooksRoute",
             "DictionaryRoute",
+            "PhotoOcrRoute",
             "LiveRoute",
             "StatisticsRoute",
             "StatisticsSettingsRoute",

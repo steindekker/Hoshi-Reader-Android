@@ -44,3 +44,8 @@
 -keep class moe.antimony.hoshi.features.sasayaki.transcription.NakuruNative** { *; }
 
 # Sudachi and the JRP tokenizer keep rules ship with hoshi-card (consumer-rules.pro).
+
+# Local OCR native libraries (Google Lens on-device engine + PaddleOCR) bind to these exact JNI names.
+-keep class com.google.android.libraries.lens.ondevice.nativeapi.** { *; }
+-keep class chimahon.local.ocr.LensEngine { *; }
+-keep class chimahon.local.ocr.PaddleOcrEngine { *; }

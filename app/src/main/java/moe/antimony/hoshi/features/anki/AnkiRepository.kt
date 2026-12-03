@@ -460,6 +460,8 @@ internal class AnkiRepository(
         val result = if (preview != null) {
             runCatching { AnkiLiveMediaResult.Success(preview.readBytes(), mimeTypeForPath(preview.name)) }
                 .getOrElse { return MediaAttachment(null, attachFailed) }
+        } else if (request.cue == null) {
+            return MediaAttachment(null, attachFailed)
         } else {
             try {
                 liveMediaSource.fetchScreenshot(request)

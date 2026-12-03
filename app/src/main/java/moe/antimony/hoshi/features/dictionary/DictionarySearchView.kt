@@ -29,6 +29,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Cancel
+import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -65,6 +66,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
@@ -170,6 +172,7 @@ internal fun DictionarySearchView(
     focusRequestKey: Int = 0,
     pendingLookupRequest: PendingDictionaryLookupRequest? = null,
     onPendingLookupConsumed: () -> Unit = {},
+    onOpenPhotoOcr: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -764,6 +767,11 @@ internal fun DictionarySearchView(
             onQueryChange = searchViewModel::updateQuery,
             onClear = ::clearQueryAndFocus,
             onSubmit = runLookup,
+            onOpenPhotoOcr = {
+                focusManager.clearFocus(force = true)
+                keyboardController?.hide()
+                onOpenPhotoOcr()
+            },
             focusRequestKey = if (!isActive || suppressAutomaticFocus) {
                 null
             } else {
@@ -991,6 +999,7 @@ private fun DictionarySearchTopBar(
     onQueryChange: (String) -> Unit,
     onClear: () -> Unit,
     onSubmit: () -> Unit,
+    onOpenPhotoOcr: () -> Unit,
     focusRequestKey: Any?,
     contentLanguageProfile: ContentLanguageProfile,
     onBottomChanged: (Int) -> Unit,
@@ -1014,6 +1023,7 @@ private fun DictionarySearchTopBar(
                 onQueryChange = onQueryChange,
                 onClear = onClear,
                 onSubmit = onSubmit,
+                onOpenPhotoOcr = onOpenPhotoOcr,
                 focusRequestKey = focusRequestKey,
                 contentLanguageProfile = contentLanguageProfile,
                 modifier = Modifier.fillMaxWidth(),
@@ -1029,6 +1039,7 @@ private fun DictionarySearchBar(
     onQueryChange: (String) -> Unit,
     onClear: () -> Unit,
     onSubmit: () -> Unit,
+    onOpenPhotoOcr: () -> Unit,
     focusRequestKey: Any?,
     contentLanguageProfile: ContentLanguageProfile,
     modifier: Modifier = Modifier,
@@ -1107,6 +1118,19 @@ private fun DictionarySearchBar(
                 ) {
                     ClearGlyph(modifier = Modifier.size(24.dp))
                 }
+            }
+            IconButton(
+                onClick = onOpenPhotoOcr,
+                modifier = Modifier
+                    .size(34.dp)
+                    .testTag("dictionary_photo_ocr_button"),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.PhotoCamera,
+                    contentDescription = stringResource(R.string.photo_ocr_title),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(22.dp),
+                )
             }
         }
     }

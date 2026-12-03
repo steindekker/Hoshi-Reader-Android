@@ -50,7 +50,7 @@ class AnkiRepositoryScreenshotTest {
 
         assertTrue(result.added)
         assertTrue(result.warnings.isEmpty())
-        assertEquals(listOf(42L), source.requests.map { it.cue.cueId })
+        assertEquals(listOf(42L), source.requests.map { it.cue?.cueId })
         assertEquals(listOf(9, 8, 7), backend.lastMediaBytes.map { it.toInt() })
         assertTrue(backend.lastMediaName.startsWith("hoshi_screenshot_"))
         assertEquals("<img src=\"${backend.lastMediaName}\">", backend.lastFields["Picture"])
@@ -125,6 +125,25 @@ class AnkiRepositoryScreenshotTest {
         assertTrue(source.requests.isEmpty())
         assertEquals(listOf(4, 4), backend.lastMediaBytes.map { it.toInt() })
         assertTrue(preview.toFile().exists())
+    }
+
+    @Test
+    fun attachesLocalPhotoScreenshotWithoutLiveCue() = runBlocking {
+        val crop = Files.createTempFile("ocr-crop", ".jpg").also { Files.write(it, byteArrayOf(7, 8, 9)) }
+        val source = RecordingScreenshotSource(AnkiLiveMediaResult.Failure(UiText.Literal("unused")))
+        val result = repository(source).mineEntryWithResult(
+            rawPayload = """{"expression":"読む"}""",
+            context = AnkiMiningContext(
+                sentence = "本を読む",
+                screenshot = AnkiScreenshotRequest(localPath = crop.toString()),
+            ),
+            decks = emptyList(),
+            noteTypes = emptyList(),
+        )
+        assertTrue(result.added)
+        assertTrue(source.requests.isEmpty())
+        assertEquals(listOf(7, 8, 9), backend.lastMediaBytes.map { it.toInt() })
+        assertTrue(result.warnings.isEmpty())
     }
 
     @Test

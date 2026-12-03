@@ -14,12 +14,12 @@ data class AnkiLiveCueRef(
 )
 
 /**
- * A Live picture requested for the merged `{image}` handlebar: an animated clip of the
- * cue ([animated], video sessions) or a still screenshot. [localPath] is an already
- * fetched preview that is attached as-is instead of fetching again.
+ * A picture requested for the merged `{image}` handlebar: a Live animated clip/still
+ * ([cue], [animated]) or a local still image ([localPath], e.g. a fetched Live preview or
+ * a cropped Photo OCR image) that is attached as-is instead of fetching from Live.
  */
 data class AnkiScreenshotRequest(
-    val cue: AnkiLiveCueRef,
+    val cue: AnkiLiveCueRef? = null,
     val animated: Boolean = false,
     val localPath: String? = null,
 )

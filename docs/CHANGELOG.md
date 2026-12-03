@@ -5,6 +5,10 @@ Release notes before v1.3.0 are in [CHANGELOG_ARCHIVE.md](CHANGELOG_ARCHIVE.md).
 
 ## [Unreleased]
 
+### Added
+
+- Snap a photo or pick an image from your gallery in the Dictionary tab to recognize Japanese text on-device, tap words for instant dictionary lookup, and create Hoshi Anki cards with the cropped image attached.
+
 ## [v1.7.0] - 2026-11-25
 
 ### Added

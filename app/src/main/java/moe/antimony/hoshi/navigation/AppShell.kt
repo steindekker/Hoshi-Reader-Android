@@ -69,6 +69,7 @@ import moe.antimony.hoshi.features.statistics.StatisticsSettingsView
 import moe.antimony.hoshi.features.statistics.StatisticsBookView
 import moe.antimony.hoshi.features.live.LiveSettingsView
 import moe.antimony.hoshi.features.live.LiveView
+import moe.antimony.hoshi.features.ocr.PhotoOcrView
 import moe.antimony.hoshi.features.update.AboutAcknowledgementsScreen
 import moe.antimony.hoshi.features.update.AboutDependenciesScreen
 import moe.antimony.hoshi.features.update.AboutScreen
@@ -296,7 +297,7 @@ fun AppShell(
                 AppRoute.DictionaryRoute -> TopLevelRouteContent(
                     selectedTab = MainTab.Dictionary,
                     dictionarySession = dictionarySession,
-                    isActive = selectedTab == MainTab.Dictionary,
+                    isActive = selectedTab == MainTab.Dictionary && dictionaryBackStack.lastOrNull() == AppRoute.DictionaryRoute,
                     pendingImportUri = currentPendingImportUri,
                     onPendingImportConsumed = currentOnPendingImportConsumed,
                     readerSettings = currentReaderSettings,
@@ -306,6 +307,14 @@ fun AppShell(
                     dictionaryFocusRequestKey = dictionaryFocusRequestKey,
                     pendingDictionaryLookupRequest = currentPendingDictionaryLookupRequest,
                     onPendingDictionaryLookupConsumed = currentOnPendingDictionaryLookupConsumed,
+                    onOpenPhotoOcr = {
+                        dictionaryBackStack.add(AppRoute.PhotoOcrRoute)
+                    },
+                )
+                AppRoute.PhotoOcrRoute -> PhotoOcrView(
+                    readerSettings = currentReaderSettings,
+                    onClose = ::popRoute,
+                    modifier = Modifier.fillMaxSize(),
                 )
                 AppRoute.LiveRoute -> TopLevelRouteContent(
                     selectedTab = MainTab.Live,
@@ -558,6 +567,7 @@ private fun TopLevelRouteContent(
     dictionarySession: DictionarySearchSession? = null,
     textHookerSession: DictionarySearchSession? = null,
     onOpenLiveSettings: () -> Unit = {},
+    onOpenPhotoOcr: () -> Unit = {},
     isActive: Boolean = true,
     onSettingsDestination: (SettingsDestination) -> Unit = {},
     onOpenStatisticsSettings: () -> Unit = {},
@@ -580,6 +590,7 @@ private fun TopLevelRouteContent(
             focusRequestKey = dictionaryFocusRequestKey,
             pendingLookupRequest = pendingDictionaryLookupRequest,
             onPendingLookupConsumed = onPendingDictionaryLookupConsumed,
+            onOpenPhotoOcr = onOpenPhotoOcr,
             modifier = Modifier.fillMaxSize(),
         )
         MainTab.Live -> LiveView(
@@ -710,7 +721,7 @@ internal fun nextDictionaryFocusRequestKey(
 
 private fun AppRoute.toMainTab(): MainTab = when (this) {
     AppRoute.MainRoute, AppRoute.BooksRoute -> MainTab.Books
-    AppRoute.DictionaryRoute -> MainTab.Dictionary
+    AppRoute.DictionaryRoute, AppRoute.PhotoOcrRoute -> MainTab.Dictionary
     AppRoute.LiveRoute -> MainTab.Live
     AppRoute.StatisticsRoute, AppRoute.StatisticsSettingsRoute, is AppRoute.StatisticsBookRoute -> MainTab.Statistics
     AppRoute.SettingsRoute -> MainTab.Settings

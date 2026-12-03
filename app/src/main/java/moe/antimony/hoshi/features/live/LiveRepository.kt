@@ -235,6 +235,7 @@ internal class LiveRepository(
     override suspend fun fetchScreenshot(request: AnkiScreenshotRequest): AnkiLiveMediaResult {
         val settings = settings.first()
         val cue = request.cue
+            ?: return AnkiLiveMediaResult.Failure(UiText.Resource(R.string.live_picture_failed, noHost()))
         val endpoint = settings.host(cue.hostId)?.endpointOrNull()
             ?: return AnkiLiveMediaResult.Failure(UiText.Resource(R.string.live_picture_failed, noHost()))
         val body = cueBody(cue).toMutableMap()
