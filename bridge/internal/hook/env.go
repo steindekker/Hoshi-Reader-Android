@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"syscall"
 )
 
 // Launch is how to start a Windows program inside a running game's prefix
@@ -32,15 +31,6 @@ type FS interface {
 type OSFS struct{}
 
 func (OSFS) Exists(p string) bool { _, err := os.Stat(p); return err == nil }
-
-// ServerDir mirrors Wine's server_dir: the prefix's device and inode in hex.
-func (OSFS) ServerDir(prefix string) (string, error) {
-	var st syscall.Stat_t
-	if err := syscall.Stat(prefix, &st); err != nil {
-		return "", err
-	}
-	return fmt.Sprintf("/tmp/.wine-%d/server-%x-%x", os.Getuid(), uint64(st.Dev), st.Ino), nil
-}
 
 // envCopy are the variables taken over from the game process: they select
 // the prefix, the DLL search path/overrides and the synchronisation

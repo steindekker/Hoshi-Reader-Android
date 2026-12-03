@@ -3,10 +3,11 @@ VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo 0.2.
 LDFLAGS := -s -w -X main.version=$(VERSION)
 DIST    := dist
 PKG     := hoshi-bridge-$(VERSION)-linux-amd64
+WINPKG  := hoshi-ocr-$(VERSION)-windows-amd64
 # For `make deploy`: ssh destination of the Deck, e.g. deck@deck (Tailscale MagicDNS name).
 DECK    ?= deck@deck
 
-.PHONY: all build test vet race release deploy install-pc clean
+.PHONY: all build test vet race release release-windows deploy install-pc clean
 
 all: vet test build
 
@@ -33,6 +34,13 @@ release:
 	cp deploy/hoshi-bridge.service deploy/hoshi-bridge-pc.service $(DIST)/$(PKG)/deploy/
 	tar -C $(DIST) -czf $(DIST)/$(PKG).tar.gz $(PKG)
 	@echo "built $(DIST)/hoshi-bridge and $(DIST)/$(PKG).tar.gz"
+
+# Static windows/amd64 OCR bridge (no cgo, single .exe, no Python required).
+release-windows:
+	mkdir -p $(DIST)/$(WINPKG)
+	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags '$(LDFLAGS)' -o $(DIST)/hoshi-ocr.exe ./cmd/hoshi-ocr
+	cp $(DIST)/hoshi-ocr.exe deploy/windows/install-start-menu.ps1 deploy/windows/hoshi-ocr.ico $(DIST)/$(WINPKG)/
+	@echo "built $(DIST)/hoshi-ocr.exe and $(DIST)/$(WINPKG)/"
 
 # Copy the release to the Deck over ssh (e.g. via Tailscale) and install it there.
 deploy: release
