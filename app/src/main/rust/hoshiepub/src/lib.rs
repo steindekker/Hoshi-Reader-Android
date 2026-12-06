@@ -1,6 +1,8 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+mod nav_labels;
+
 uniffi::setup_scaffolding!();
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
@@ -80,10 +82,12 @@ impl EpubBook {
     }
 
     pub fn author(&self) -> Option<String> {
-        self.epub
-            .metadata()
-            .creators()
-            .next()
+        let mut creators = self.epub.metadata().creators().peekable();
+        let first = creators.peek().copied();
+        // rbook resolves both EPUB 2 role attributes and EPUB 3 role refinements.
+        creators
+            .find(|creator| creator.roles().any(|role| role.code().trim() == "aut"))
+            .or(first)
             .map(|creator| creator.value().to_string())
     }
 
@@ -134,7 +138,8 @@ impl EpubBook {
 
     pub fn toc(&self) -> TocNode {
         let children = match self.epub.toc().contents() {
-            Some(root) => root.iter().map(|e| Self::convert_toc_entry(&e)).collect(),
+            Some(root) => nav_labels::corrected_entries(&self.epub, &root)
+                .unwrap_or_else(|| root.iter().map(|e| Self::convert_toc_entry(&e)).collect()),
             None => vec![],
         };
         TocNode {
@@ -192,3 +197,6 @@ impl EpubBook {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
