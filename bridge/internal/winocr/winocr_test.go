@@ -92,12 +92,12 @@ func TestLoadConfig(t *testing.T) {
 }
 
 type fakeOCR struct {
-	texts []string
-	err   error
+	blocks []lens.ExtractedBlock
+	err    error
 }
 
-func (f *fakeOCR) RecognizeTexts(_ context.Context, _ image.Image, _ lens.ExtractOptions) ([]string, error) {
-	return f.texts, f.err
+func (f *fakeOCR) RecognizeBlocks(_ context.Context, _ image.Image, _ lens.ExtractOptions) ([]lens.ExtractedBlock, error) {
+	return f.blocks, f.err
 }
 
 func makeTestImage(w, h int, c color.RGBA) image.Image {
@@ -116,7 +116,24 @@ func TestSessionTriggerAndScreenshots(t *testing.T) {
 	tracker := status.NewTracker()
 	handle := tracker.Register("lens-ocr", "ocr", "Google Lens (end)", true)
 
-	ocr := &fakeOCR{texts: []string{"上部のテキスト", "会話ウィンドウのセリフ"}}
+	ocr := &fakeOCR{
+		blocks: []lens.ExtractedBlock{
+			{
+				XMin: 0.1, YMin: 0.1, XMax: 0.4, YMax: 0.15,
+				Lines: []string{"上部のテキスト"},
+				LineGeometries: []lens.ExtractedLineGeometry{
+					{XMin: 0.1, YMin: 0.1, XMax: 0.4, YMax: 0.15},
+				},
+			},
+			{
+				XMin: 0.1, YMin: 0.75, XMax: 0.9, YMax: 0.9,
+				Lines: []string{"会話ウィンドウのセリフ"},
+				LineGeometries: []lens.ExtractedLineGeometry{
+					{XMin: 0.1, YMin: 0.75, XMax: 0.9, YMax: 0.9},
+				},
+			},
+		},
+	}
 	capturedAt := time.UnixMilli(1700000000123)
 	captureCalls := 0
 	captureFn := func(_ int) (CapturedFrame, error) {
@@ -154,12 +171,18 @@ func TestSessionTriggerAndScreenshots(t *testing.T) {
 	if snaps[0].Title != "My Visual Novel" {
 		t.Fatalf("title = %q, want My Visual Novel", snaps[0].Title)
 	}
-	if len(snaps[0].Cues) != 2 {
-		t.Fatalf("cues = %+v, want 2", snaps[0].Cues)
+	if len(snaps[0].Cues) != 1 {
+		t.Fatalf("cues = %+v, want 1 capture cue", snaps[0].Cues)
+	}
+	if len(snaps[0].Cues[0].OcrBlocks) != 2 {
+		t.Fatalf("ocrBlocks = %+v, want 2", snaps[0].Cues[0].OcrBlocks)
+	}
+	if snaps[0].Cues[0].Text != "会話ウィンドウのセリフ · 上部のテキスト" {
+		t.Fatalf("cue text = %q", snaps[0].Cues[0].Text)
 	}
 
-	// Both cues share one cached capture and serve without a new capture call.
-	cueID := snaps[0].Cues[1].ID
+	// Capture cue serves its cached screenshot without a new capture call.
+	cueID := snaps[0].Cues[0].ID
 	media, err := sess.Screenshot(context.Background(), session.ScreenshotRequest{
 		CueID:    &cueID,
 		MaxWidth: 640,
@@ -171,8 +194,8 @@ func TestSessionTriggerAndScreenshots(t *testing.T) {
 	if captureCalls != 1 {
 		t.Fatalf("captureCalls = %d, want 1 (cached)", captureCalls)
 	}
-	if media.Header["X-Screenshot-Cue-Id"] != "2" {
-		t.Fatalf("X-Screenshot-Cue-Id = %q, want 2", media.Header["X-Screenshot-Cue-Id"])
+	if media.Header["X-Screenshot-Cue-Id"] != "1" {
+		t.Fatalf("X-Screenshot-Cue-Id = %q, want 1", media.Header["X-Screenshot-Cue-Id"])
 	}
 	decoded, err := jpeg.Decode(bytes.NewReader(media.Data))
 	if err != nil {

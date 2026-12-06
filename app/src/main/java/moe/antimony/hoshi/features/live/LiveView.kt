@@ -1,31 +1,49 @@
 package moe.antimony.hoshi.features.live
 
 import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.Bitmap
+import android.view.MotionEvent
 import android.webkit.WebView
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowDropDown
+import androidx.compose.material.icons.rounded.ChevronLeft
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.LiveTv
@@ -34,7 +52,10 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.VerticalAlignBottom
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -44,7 +65,9 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -57,29 +80,39 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.intl.LocaleList
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import java.io.File
 import java.text.DateFormat
 import java.util.Date
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import moe.antimony.hoshi.LocalHoshiUiDependencies
 import moe.antimony.hoshi.R
+import moe.antimony.hoshi.features.anki.AnkiLiveCueRef
 import moe.antimony.hoshi.features.anki.AnkiMiningPayload
 import moe.antimony.hoshi.features.anki.AnkiViewModel
 import moe.antimony.hoshi.features.audio.WordAudioPlayer
@@ -100,6 +133,16 @@ import moe.antimony.hoshi.features.dictionary.dictionarySearchRootFramePayload
 import moe.antimony.hoshi.features.dictionary.lookupPopupIframeHostHtml
 import moe.antimony.hoshi.features.dictionary.openPopupExternalLink
 import moe.antimony.hoshi.features.dictionary.withLookupPopupVisualOptions
+import moe.antimony.hoshi.features.ocr.OcrBlockCanvas
+import moe.antimony.hoshi.features.ocr.OcrSelection
+import moe.antimony.hoshi.features.ocr.charOffsetAt
+import moe.antimony.hoshi.features.ocr.decodeCapture
+import moe.antimony.hoshi.features.ocr.extractOcrLookupString
+import moe.antimony.hoshi.features.ocr.fitImageRect
+import moe.antimony.hoshi.features.ocr.isLookupStartChar
+import moe.antimony.hoshi.features.ocr.orderedFullText
+import moe.antimony.hoshi.features.ocr.remapBlocksToCanvas
+import moe.antimony.hoshi.features.ocr.toOrderedOffset
 import moe.antimony.hoshi.features.reader.MineScreenshotPreview
 import moe.antimony.hoshi.features.reader.MineSentenceMode
 import moe.antimony.hoshi.features.reader.MineWithOptionsRequest
@@ -107,11 +150,14 @@ import moe.antimony.hoshi.features.reader.MineWithOptionsSheetHost
 import moe.antimony.hoshi.features.reader.ReaderLookupPopupBridgeCallbacks
 import moe.antimony.hoshi.features.reader.ReaderLookupPopupBridgeMessage
 import moe.antimony.hoshi.features.reader.ReaderLookupPopupFramePayload
+import moe.antimony.hoshi.features.reader.ReaderLookupPopupFrameRect
 import moe.antimony.hoshi.features.reader.ReaderLookupPopupIframeSync
 import moe.antimony.hoshi.features.reader.ReaderLookupPopupResourceHandler
 import moe.antimony.hoshi.features.reader.ReaderLookupPopupViewport
 import moe.antimony.hoshi.features.reader.ReaderLookupPopupWebBridge
 import moe.antimony.hoshi.features.reader.ReaderPopupHistoryCounts
+import moe.antimony.hoshi.features.reader.ReaderSelectionData
+import moe.antimony.hoshi.features.reader.ReaderSelectionRect
 import moe.antimony.hoshi.features.reader.ReaderSettings
 import moe.antimony.hoshi.features.reader.readerLookupPopupIframeUrl
 import moe.antimony.hoshi.features.reader.readerPopupBooleanMapJson
@@ -140,6 +186,19 @@ internal fun liveIframePayloads(
     iframeUrl: String,
 ): List<ReaderLookupPopupFramePayload> {
     if (cue == null || rootPopupId == null) return emptyList()
+    if (cue.hasOcrOverlay) {
+        return childPopups.mapIndexed { index, popup ->
+            val history = childHistories[popup.id] ?: ReaderPopupHistoryCounts()
+            ReaderLookupPopupFramePayload.fromPopup(
+                popup = popup,
+                popupIndex = index,
+                viewport = viewport,
+                backCount = history.backCount,
+                forwardCount = history.forwardCount,
+                iframeUrl = iframeUrl,
+            )
+        }
+    }
     val root = dictionarySearchRootFramePayload(
         results = lookup.results,
         viewport = viewport,
@@ -192,6 +251,7 @@ internal fun LiveView(
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
     var mineWithOptionsRequest by remember { mutableStateOf<MineWithOptionsRequest?>(null) }
     var transcriptExpanded by rememberSaveable { mutableStateOf(true) }
+    var showOcrBoxes by rememberSaveable { mutableStateOf(true) }
     val snackbarHostState = remember { SnackbarHostState() }
     val popupDarkMode = LocalHoshiDarkTheme.current
     val cue = uiState.focusedCue
@@ -295,6 +355,12 @@ internal fun LiveView(
         viewModel.onEffectiveProfileChanged(profileState.effectiveProfile.id)
     }
     LaunchedEffect(uiState.rootPopupId) { childHistories = emptyMap() }
+    LaunchedEffect(uiState.focusedCueRef, cue?.hasOcrOverlay) {
+        val ref = uiState.focusedCueRef
+        if (ref != null && cue?.hasOcrOverlay == true && uiState.activeSession?.info?.has(LiveCapability.Screenshot) == true) {
+            viewModel.requestOcrScreenshot(ref)
+        }
+    }
     LaunchedEffect(uiState.message) {
         val message = uiState.message ?: return@LaunchedEffect
         snackbarHostState.showSnackbar(message.resolve(context))
@@ -333,7 +399,12 @@ internal fun LiveView(
                 viewModel.dismissRootPopup()
             } else {
                 val index = popupIndex(message.popupId).takeIf { it >= 0 } ?: return
-                setIframePopups(closeChildPopupsAndClearSelection(uiState.lookup.popups, index))
+                if (cue?.hasOcrOverlay == true && index == 0) {
+                    setIframePopups(emptyList())
+                } else {
+                    val keepUpTo = if (cue?.hasOcrOverlay == true) index - 1 else index
+                    setIframePopups(closeChildPopupsAndClearSelection(uiState.lookup.popups, keepUpTo))
+                }
             }
             is ReaderLookupPopupBridgeMessage.SwipeDismiss -> if (isRoot) {
                 viewModel.dismissRootPopup()
@@ -517,54 +588,143 @@ internal fun LiveView(
                 },
                 modifier = Modifier.statusBarsPadding(),
             )
-            Box(
+            BoxWithConstraints(
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxWidth()
-                    .onSizeChanged { viewportSize = it },
+                    .fillMaxWidth(),
             ) {
-                // The retained WebView stays attached even without a cue so its state survives.
-                LiveIframeHost(
-                    session = session,
-                    resourceHandler = resourceHandler,
-                    onWebViewChanged = { iframeHostWebView = it },
-                    modifier = Modifier.fillMaxSize(),
-                )
-                if (cue == null) {
-                    LiveEmptyState(
-                        configured = uiState.settings.isConfigured,
-                        onOpenSettings = onOpenSettings,
-                        modifier = Modifier.fillMaxSize().background(hoshiSurfaces.page),
-                    )
-                }
-                if (iframePayloads.isEmpty() || (viewport.width > 0 && viewport.height > 0)) {
-                    ReaderLookupPopupIframeSync(
-                        webView = iframeHostWebView,
-                        payloads = iframePayloads,
-                        rootHighlight = null,
-                    )
-                }
-            }
-            val active = uiState.activeSession
-            if (active != null && active.cues.isNotEmpty()) {
-                LiveTranscript(
-                    session = active,
-                    playingCueId = uiState.playingCueId,
-                    focusedCueId = cue?.id,
-                    expanded = transcriptExpanded,
-                    onToggleExpanded = { transcriptExpanded = !transcriptExpanded },
-                    onFocus = { cueId ->
-                        childHistories = emptyMap()
-                        viewModel.focusCue(cueId)
+                val bodyLayout = liveBodyLayoutForWidthDp(maxWidth.value.toInt())
+                val active = uiState.activeSession
+                val showTranscript = active != null && active.cues.isNotEmpty()
+                // A single Layout keeps the retained WebView and transcript list in stable slots
+                // when switching between bottom and side placement on fold/rotate.
+                Layout(
+                    content = {
+                        Box(
+                            modifier = Modifier.onSizeChanged { viewportSize = it },
+                        ) {
+                            if (cue != null && cue.hasOcrOverlay) {
+                                LiveOcrOverlay(
+                                    cue = cue,
+                                    cueRef = uiState.focusedCueRef,
+                                    ocrImage = uiState.ocrImage,
+                                    selection = uiState.ocrSelection,
+                                    activeMatchCount = uiState.ocrActiveMatchCount,
+                                    showBoxes = showOcrBoxes,
+                                    onToggleShowBoxes = { showOcrBoxes = !showOcrBoxes },
+                                    onRetryImage = { uiState.focusedCueRef?.let(viewModel::requestOcrScreenshot) },
+                                    onWordTapped = { ocrSelection, readerSelection, vertical ->
+                                        childHistories = emptyMap()
+                                        viewModel.lookupOcrTap(
+                                            selection = ocrSelection,
+                                            readerSelection = readerSelection,
+                                            options = popupOptions.copy(isVertical = vertical),
+                                        )
+                                    },
+                                    onDismissPopups = {
+                                        childHistories = emptyMap()
+                                        viewModel.dismissOcrPopups()
+                                    },
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+                            // The retained WebView stays attached even without a cue so its state survives.
+                            LiveIframeHost(
+                                session = session,
+                                resourceHandler = resourceHandler,
+                                passThroughOutsidePopups = cue?.hasOcrOverlay == true,
+                                popupFrames = iframePayloads.map { it.frame },
+                                onWebViewChanged = { iframeHostWebView = it },
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                            if (cue == null) {
+                                LiveEmptyState(
+                                    configured = uiState.settings.isConfigured,
+                                    onOpenSettings = onOpenSettings,
+                                    modifier = Modifier.fillMaxSize().background(hoshiSurfaces.page),
+                                )
+                            }
+                            if (iframePayloads.isEmpty() || (viewport.width > 0 && viewport.height > 0)) {
+                                ReaderLookupPopupIframeSync(
+                                    webView = iframeHostWebView,
+                                    payloads = iframePayloads,
+                                    rootHighlight = null,
+                                )
+                            }
+                        }
+                        if (showTranscript) {
+                            LiveTranscript(
+                                session = active,
+                                playingCueId = uiState.playingCueId,
+                                focusedCueId = cue?.id,
+                                expanded = transcriptExpanded,
+                                placement = bodyLayout.transcriptPlacement,
+                                ocrImagePaths = uiState.ocrImagePaths,
+                                onRequestThumbnail = viewModel::ensureCueThumbnail,
+                                onToggleExpanded = { transcriptExpanded = !transcriptExpanded },
+                                onFocus = { cueId ->
+                                    childHistories = emptyMap()
+                                    viewModel.focusCue(cueId)
+                                },
+                                onSeek = viewModel::seekToCue,
+                                modifier = Modifier.testTag("live-transcript"),
+                            )
+                        }
                     },
-                    onSeek = viewModel::seekToCue,
-                    modifier = if (transcriptExpanded) Modifier.fillMaxHeight(TranscriptHeightFraction) else Modifier,
-                )
+                    modifier = Modifier.fillMaxSize(),
+                ) { measurables, constraints ->
+                    val width = constraints.maxWidth
+                    val height = constraints.maxHeight
+                    val lookupMeasurable = measurables[0]
+                    val transcriptMeasurable = measurables.getOrNull(1)
+                    if (transcriptMeasurable == null) {
+                        val lookupPlaceable = lookupMeasurable.measure(Constraints.fixed(width, height))
+                        layout(width, height) {
+                            lookupPlaceable.placeRelative(0, 0)
+                        }
+                    } else {
+                        when (bodyLayout.transcriptPlacement) {
+                            LiveTranscriptPlacement.Side -> {
+                                val targetWidthPx = if (transcriptExpanded) {
+                                    bodyLayout.sideTranscriptExpandedWidthDp.dp.roundToPx()
+                                } else {
+                                    bodyLayout.sideTranscriptCollapsedWidthDp.dp.roundToPx()
+                                }.coerceIn(0, width)
+                                val lookupWidth = (width - targetWidthPx).coerceAtLeast(0)
+                                val lookupPlaceable = lookupMeasurable.measure(Constraints.fixed(lookupWidth, height))
+                                val transcriptPlaceable = transcriptMeasurable.measure(Constraints.fixed(targetWidthPx, height))
+                                layout(width, height) {
+                                    lookupPlaceable.placeRelative(0, 0)
+                                    transcriptPlaceable.placeRelative(lookupWidth, 0)
+                                }
+                            }
+                            LiveTranscriptPlacement.Bottom -> {
+                                val transcriptPlaceable = if (transcriptExpanded) {
+                                    val targetHeightPx = (height * bodyLayout.bottomTranscriptHeightFraction).toInt().coerceIn(0, height)
+                                    transcriptMeasurable.measure(Constraints.fixed(width, targetHeightPx))
+                                } else {
+                                    transcriptMeasurable.measure(
+                                        Constraints(minWidth = width, maxWidth = width, minHeight = 0, maxHeight = height),
+                                    )
+                                }
+                                val lookupHeight = (height - transcriptPlaceable.height).coerceAtLeast(0)
+                                val lookupPlaceable = lookupMeasurable.measure(Constraints.fixed(width, lookupHeight))
+                                layout(width, height) {
+                                    lookupPlaceable.placeRelative(0, 0)
+                                    transcriptPlaceable.placeRelative(0, lookupHeight)
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
         SnackbarHost(
             hostState = snackbarHostState,
-            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = 8.dp),
         )
         val preview = when (val state = uiState.preview) {
             LivePreviewState.Idle -> MineScreenshotPreview(path = null, loading = false)
@@ -599,14 +759,38 @@ internal fun LiveView(
 private fun liveMinedTerm(payloadJson: String): String =
     runCatching { AnkiMiningPayload.fromJson(payloadJson).expression }.getOrNull().orEmpty()
 
-private const val TranscriptHeightFraction = 0.4f
 private const val ManualScrollHoldMillis = 4_000L
+
+private class LivePopupWebView(context: Context) : HoshiWebView(context) {
+    var passThroughOutsidePopups: Boolean = false
+    var popupFramesDp: List<ReaderLookupPopupFrameRect> = emptyList()
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (passThroughOutsidePopups && ev.actionMasked == MotionEvent.ACTION_DOWN) {
+            val density = resources.displayMetrics.density.coerceAtLeast(1f)
+            val xDp = ev.x / density
+            val yDp = ev.y / density
+            val insidePopup = popupFramesDp.any { frame ->
+                xDp >= frame.left &&
+                    xDp <= frame.left + frame.width &&
+                    yDp >= frame.top &&
+                    yDp <= frame.top + frame.height
+            }
+            if (!insidePopup) {
+                return false
+            }
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+}
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 private fun LiveIframeHost(
     session: DictionarySearchSession,
     resourceHandler: ReaderLookupPopupResourceHandler,
+    passThroughOutsidePopups: Boolean,
+    popupFrames: List<ReaderLookupPopupFrameRect>,
     onWebViewChanged: (WebView) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -614,11 +798,13 @@ private fun LiveIframeHost(
         session = session,
         modifier = modifier,
         factory = { viewContext ->
-            HoshiWebView(viewContext).apply {
+            LivePopupWebView(viewContext).apply {
                 applyHoshiWebViewSecurityDefaults()
                 isVerticalScrollBarEnabled = false
                 isHorizontalScrollBarEnabled = false
                 setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                this.passThroughOutsidePopups = passThroughOutsidePopups
+                this.popupFramesDp = popupFrames
                 ReaderLookupPopupWebBridge.install(this, session.bridge)
                 webViewClient = LookupPopupIframeWebViewClient(resourceHandler)
                 loadDataWithBaseURL(
@@ -632,10 +818,173 @@ private fun LiveIframeHost(
             }
         },
         update = { webView ->
+            if (webView is LivePopupWebView) {
+                webView.passThroughOutsidePopups = passThroughOutsidePopups
+                webView.popupFramesDp = popupFrames
+            }
             webView.webViewClient = LookupPopupIframeWebViewClient(resourceHandler)
             onWebViewChanged(webView)
         },
     )
+}
+
+@Composable
+private fun LiveOcrOverlay(
+    cue: LiveCue,
+    cueRef: AnkiLiveCueRef?,
+    ocrImage: LiveOcrImageState,
+    selection: OcrSelection?,
+    activeMatchCount: Int,
+    showBoxes: Boolean,
+    onToggleShowBoxes: () -> Unit,
+    onRetryImage: () -> Unit,
+    onWordTapped: (OcrSelection, ReaderSelectionData, Boolean) -> Unit,
+    onDismissPopups: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val density = LocalDensity.current
+    val imageBlocks = remember(cue.id, cue.ocrBlocks) { cue.toOcrTextBlocks() }
+    val readyPath = (ocrImage as? LiveOcrImageState.Ready)
+        ?.takeIf { it.cueRef == cueRef }
+        ?.path
+    var bitmap by remember { mutableStateOf<Bitmap?>(null) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            bitmap?.takeUnless { it.isRecycled }?.recycle()
+        }
+    }
+
+    LaunchedEffect(readyPath) {
+        val decoded = readyPath?.let { path ->
+            withContext(Dispatchers.IO) { decodeCapture(File(path)) }
+        }
+        val previous = bitmap
+        bitmap = decoded
+        if (previous != null && previous !== decoded && !previous.isRecycled) {
+            previous.recycle()
+        }
+    }
+
+    BoxWithConstraints(
+        modifier = modifier.background(hoshiSurfaces.page),
+    ) {
+        val canvasWidth = with(density) { maxWidth.toPx() }
+        val canvasHeight = with(density) { maxHeight.toPx() }
+        val currentBitmap = bitmap
+
+        when {
+            currentBitmap != null -> {
+                val fittedRect = fitImageRect(
+                    imgWidth = currentBitmap.width,
+                    imgHeight = currentBitmap.height,
+                    canvasWidth = canvasWidth,
+                    canvasHeight = canvasHeight,
+                )
+                val canvasBlocks = remember(imageBlocks, fittedRect, canvasWidth, canvasHeight) {
+                    remapBlocksToCanvas(imageBlocks, fittedRect, canvasWidth, canvasHeight)
+                }
+
+                Image(
+                    bitmap = currentBitmap.asImageBitmap(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize(),
+                )
+
+                OcrBlockCanvas(
+                    blocks = canvasBlocks,
+                    activeBlockIndex = selection?.blockIndex,
+                    activeMatchCount = activeMatchCount,
+                    activeMatchOffset = 0,
+                    selection = selection,
+                    showBoxes = showBoxes,
+                    onBlockTapped = { blockIndex, tapped, tapX, tapY ->
+                        val charOffset = tapped.charOffsetAt(tapX, tapY, canvasWidth, canvasHeight)
+                        val orderedOffset = tapped.toOrderedOffset(charOffset)
+                        val text = tapped.orderedFullText
+                        if (selection?.blockIndex == blockIndex && selection.sentenceOffset == orderedOffset) {
+                            onDismissPopups()
+                        } else if (orderedOffset in text.indices && isLookupStartChar(text[orderedOffset])) {
+                            val lookupString = extractOcrLookupString(text, orderedOffset)
+                            if (lookupString.isNotBlank()) {
+                                val anchorX = tapped.xmin * canvasWidth
+                                val anchorY = tapped.ymin * canvasHeight
+                                val anchorW = (tapped.xmax - tapped.xmin) * canvasWidth
+                                val anchorH = (tapped.ymax - tapped.ymin) * canvasHeight
+                                val ocrSelection = OcrSelection(
+                                    blockIndex = blockIndex,
+                                    canvasBlock = tapped,
+                                    lookupString = lookupString,
+                                    sentence = text,
+                                    sentenceOffset = orderedOffset,
+                                    anchorX = anchorX,
+                                    anchorY = anchorY,
+                                    anchorWidth = anchorW,
+                                    anchorHeight = anchorH,
+                                )
+                                val readerSelection = ReaderSelectionData(
+                                    text = lookupString,
+                                    sentence = text,
+                                    rect = ReaderSelectionRect(
+                                        x = with(density) { anchorX.toDp().value.toDouble() },
+                                        y = with(density) { anchorY.toDp().value.toDouble() },
+                                        width = with(density) { anchorW.toDp().value.toDouble() },
+                                        height = with(density) { anchorH.toDp().value.toDouble() },
+                                    ),
+                                    normalizedOffset = orderedOffset,
+                                    sentenceOffset = orderedOffset,
+                                )
+                                onWordTapped(ocrSelection, readerSelection, tapped.vertical)
+                            } else {
+                                onDismissPopups()
+                            }
+                        } else {
+                            onDismissPopups()
+                        }
+                    },
+                    onEmptyTap = onDismissPopups,
+                )
+
+                Surface(
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.8f),
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(8.dp),
+                ) {
+                    IconButton(
+                        onClick = onToggleShowBoxes,
+                        modifier = Modifier.testTag("live-ocr-toggle-boxes"),
+                    ) {
+                        Icon(
+                            imageVector = if (showBoxes) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
+                            contentDescription = null,
+                        )
+                    }
+                }
+            }
+            ocrImage is LiveOcrImageState.Failed && ocrImage.cueRef == cueRef -> {
+                Column(
+                    modifier = Modifier.align(Alignment.Center).padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        text = ocrImage.message.asString(),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Button(onClick = onRetryImage) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = null)
+                    }
+                }
+            }
+            else -> {
+                CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+            }
+        }
+    }
 }
 
 /** The extrapolated playback position of [session], refreshed while it plays. */
@@ -814,13 +1163,15 @@ private fun LiveEmptyState(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun LiveTranscript(
     session: LiveSessionState,
     playingCueId: Long?,
     focusedCueId: Long?,
     expanded: Boolean,
+    placement: LiveTranscriptPlacement,
+    ocrImagePaths: Map<AnkiLiveCueRef, String>,
+    onRequestThumbnail: (AnkiLiveCueRef) -> Unit,
     onToggleExpanded: () -> Unit,
     onFocus: (Long) -> Unit,
     onSeek: (Long) -> Unit,
@@ -829,9 +1180,9 @@ private fun LiveTranscript(
     val cues = session.cues
     val timed = session.kind.isTimed
     val canSeek = session.info.has(LiveCapability.Control)
+    val hasScreenshots = session.info.has(LiveCapability.Screenshot)
     val timeFormat = remember { DateFormat.getTimeInstance(DateFormat.SHORT) }
     val listState = rememberLazyListState()
-    val haptics = LocalHapticFeedback.current
     var manualScrollAt by remember { mutableLongStateOf(0L) }
     var autoScrolling by remember { mutableStateOf(false) }
     LaunchedEffect(listState) {
@@ -851,93 +1202,373 @@ private fun LiveTranscript(
             autoScrolling = false
         }
     }
-    Surface(
-        color = hoshiSurfaces.group,
-        border = hoshiContainerBorder(),
-        shape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp),
-        modifier = modifier.fillMaxWidth(),
-    ) {
-        Column {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(onClick = onToggleExpanded)
-                    .padding(start = 16.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = stringResource(R.string.live_transcript_title),
-                    style = MaterialTheme.typography.labelLarge,
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = pluralStringResource(R.plurals.live_transcript_count, cues.size, cues.size),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1f),
-                )
-                Icon(
-                    imageVector = if (expanded) Icons.Rounded.ExpandMore else Icons.Rounded.ExpandLess,
-                    contentDescription = null,
-                )
-            }
-            if (expanded) {
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                LazyColumn(state = listState, modifier = Modifier.fillMaxWidth().weight(1f)) {
-                    itemsIndexed(cues, key = { _, item -> item.id }) { _, item ->
-                        val playing = item.id == playingCueId
-                        val focused = item.id == focusedCueId
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(
-                                    when {
-                                        playing -> MaterialTheme.colorScheme.secondaryContainer
-                                        focused -> MaterialTheme.colorScheme.surfaceVariant
-                                        else -> Color.Transparent
-                                    },
-                                )
-                                .combinedClickable(
-                                    onClick = { onFocus(item.id) },
-                                    onLongClick = if (canSeek && item.startMs != null) {
-                                        {
-                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            onSeek(item.id)
-                                        }
-                                    } else {
-                                        null
-                                    },
-                                )
-                                .padding(horizontal = 16.dp, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            val start = item.startMs
-                            if (timed && start != null) {
+    when (placement) {
+        LiveTranscriptPlacement.Side -> {
+            Row(modifier = modifier.fillMaxSize()) {
+                VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Surface(
+                    color = hoshiSurfaces.group,
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                ) {
+                    if (expanded) {
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable(onClick = onToggleExpanded)
+                                    .testTag("live-transcript-toggle")
+                                    .padding(start = 16.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
                                 Text(
-                                    text = liveClockText(start),
-                                    style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.padding(top = 2.dp),
+                                    text = stringResource(R.string.live_transcript_title),
+                                    style = MaterialTheme.typography.labelLarge,
                                 )
-                            }
-                            Text(
-                                text = item.text,
-                                style = MaterialTheme.typography.bodyMedium.copy(localeList = JapaneseLocale),
-                                fontWeight = if (focused) FontWeight.SemiBold else null,
-                                maxLines = 3,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            if (!timed && item.at > 0) {
+                                Spacer(Modifier.width(8.dp))
                                 Text(
-                                    text = timeFormat.format(Date(item.at)),
-                                    style = MaterialTheme.typography.labelSmall,
+                                    text = pluralStringResource(R.plurals.live_transcript_count, cues.size, cues.size),
+                                    style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Icon(
+                                    imageVector = Icons.Rounded.ChevronRight,
+                                    contentDescription = null,
                                 )
                             }
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            LiveTranscriptList(
+                                session = session,
+                                cues = cues,
+                                timed = timed,
+                                canSeek = canSeek,
+                                hasScreenshots = hasScreenshots,
+                                placement = placement,
+                                playingCueId = playingCueId,
+                                focusedCueId = focusedCueId,
+                                ocrImagePaths = ocrImagePaths,
+                                onRequestThumbnail = onRequestThumbnail,
+                                timeFormat = timeFormat,
+                                listState = listState,
+                                contentPadding = WindowInsets.navigationBars
+                                    .only(WindowInsetsSides.Bottom + WindowInsetsSides.End)
+                                    .asPaddingValues(),
+                                onFocus = onFocus,
+                                onSeek = onSeek,
+                                modifier = Modifier.fillMaxWidth().weight(1f),
+                            )
+                        }
+                    } else {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clickable(onClick = onToggleExpanded)
+                                .testTag("live-transcript-toggle")
+                                .padding(vertical = 10.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ChevronLeft,
+                                contentDescription = null,
+                            )
+                            Spacer(Modifier.size(8.dp))
+                            Text(
+                                text = cues.size.toString(),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                            )
                         }
                     }
                 }
+            }
+        }
+        LiveTranscriptPlacement.Bottom -> {
+            Surface(
+                color = hoshiSurfaces.group,
+                border = hoshiContainerBorder(),
+                shape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp),
+                modifier = modifier.fillMaxWidth(),
+            ) {
+                Column {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = onToggleExpanded)
+                            .testTag("live-transcript-toggle")
+                            .padding(start = 16.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.live_transcript_title),
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = pluralStringResource(R.plurals.live_transcript_count, cues.size, cues.size),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Icon(
+                            imageVector = if (expanded) Icons.Rounded.ExpandMore else Icons.Rounded.ExpandLess,
+                            contentDescription = null,
+                        )
+                    }
+                    if (expanded) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        LiveTranscriptList(
+                            session = session,
+                            cues = cues,
+                            timed = timed,
+                            canSeek = canSeek,
+                            hasScreenshots = hasScreenshots,
+                            placement = placement,
+                            playingCueId = playingCueId,
+                            focusedCueId = focusedCueId,
+                            ocrImagePaths = ocrImagePaths,
+                            onRequestThumbnail = onRequestThumbnail,
+                            timeFormat = timeFormat,
+                            listState = listState,
+                            contentPadding = PaddingValues(0.dp),
+                            onFocus = onFocus,
+                            onSeek = onSeek,
+                            modifier = Modifier.fillMaxWidth().weight(1f),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun LiveTranscriptList(
+    session: LiveSessionState,
+    cues: List<LiveCue>,
+    timed: Boolean,
+    canSeek: Boolean,
+    hasScreenshots: Boolean,
+    placement: LiveTranscriptPlacement,
+    playingCueId: Long?,
+    focusedCueId: Long?,
+    ocrImagePaths: Map<AnkiLiveCueRef, String>,
+    onRequestThumbnail: (AnkiLiveCueRef) -> Unit,
+    timeFormat: DateFormat,
+    listState: LazyListState,
+    contentPadding: PaddingValues,
+    onFocus: (Long) -> Unit,
+    onSeek: (Long) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val haptics = LocalHapticFeedback.current
+    LazyColumn(
+        state = listState,
+        contentPadding = contentPadding,
+        modifier = modifier,
+    ) {
+        itemsIndexed(cues, key = { _, item -> item.id }) { _, item ->
+            val playing = item.id == playingCueId
+            val focused = item.id == focusedCueId
+            if (item.hasOcrOverlay && hasScreenshots) {
+                val cueRef = AnkiLiveCueRef(session.hostId, session.info.id, session.info.trackId, item.id)
+                val thumbPath = ocrImagePaths[cueRef]
+                LaunchedEffect(cueRef, thumbPath) {
+                    if (thumbPath == null) onRequestThumbnail(cueRef)
+                }
+                LiveOcrTranscriptItem(
+                    cue = item,
+                    thumbPath = thumbPath,
+                    placement = placement,
+                    focused = focused,
+                    playing = playing,
+                    timeFormat = timeFormat,
+                    onClick = { onFocus(item.id) },
+                )
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            when {
+                                playing -> MaterialTheme.colorScheme.secondaryContainer
+                                focused -> MaterialTheme.colorScheme.surfaceVariant
+                                else -> Color.Transparent
+                            },
+                        )
+                        .combinedClickable(
+                            onClick = { onFocus(item.id) },
+                            onLongClick = if (canSeek && item.startMs != null) {
+                                {
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    onSeek(item.id)
+                                }
+                            } else {
+                                null
+                            },
+                        )
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    val start = item.startMs
+                    if (timed && start != null) {
+                        Text(
+                            text = liveClockText(start),
+                            style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
+                    }
+                    Text(
+                        text = item.text,
+                        style = MaterialTheme.typography.bodyMedium.copy(localeList = JapaneseLocale),
+                        fontWeight = if (focused) FontWeight.SemiBold else null,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (!timed && item.at > 0) {
+                        Text(
+                            text = timeFormat.format(Date(item.at)),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LiveOcrTranscriptItem(
+    cue: LiveCue,
+    thumbPath: String?,
+    placement: LiveTranscriptPlacement,
+    focused: Boolean,
+    playing: Boolean,
+    timeFormat: DateFormat,
+    onClick: () -> Unit,
+) {
+    var thumbBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    DisposableEffect(Unit) {
+        onDispose { thumbBitmap?.takeUnless { it.isRecycled }?.recycle() }
+    }
+    LaunchedEffect(thumbPath) {
+        val decoded = thumbPath?.let { path ->
+            withContext(Dispatchers.IO) { decodeCapture(File(path), maxDimension = 360) }
+        }
+        val previous = thumbBitmap
+        thumbBitmap = decoded
+        if (previous != null && previous !== decoded && !previous.isRecycled) {
+            previous.recycle()
+        }
+    }
+    val borderColor = when {
+        focused -> MaterialTheme.colorScheme.primary
+        playing -> MaterialTheme.colorScheme.secondary
+        else -> MaterialTheme.colorScheme.outlineVariant
+    }
+    val borderWidth = if (focused || playing) 2.dp else 1.dp
+    val timeText = if (cue.at > 0) timeFormat.format(Date(cue.at)) else ""
+
+    if (placement == LiveTranscriptPlacement.Side) {
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            border = BorderStroke(borderWidth, borderColor),
+            color = MaterialTheme.colorScheme.surfaceVariant,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 6.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .clickable(onClick = onClick),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(16f / 9f),
+            ) {
+                val bmp = thumbBitmap
+                if (bmp != null) {
+                    Image(
+                        bitmap = bmp.asImageBitmap(),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    CircularProgressIndicator(
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(20.dp).align(Alignment.Center),
+                    )
+                }
+                if (timeText.isNotEmpty()) {
+                    Surface(
+                        color = Color.Black.copy(alpha = 0.65f),
+                        shape = RoundedCornerShape(4.dp),
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(6.dp),
+                    ) {
+                        Text(
+                            text = timeText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+            }
+        }
+    } else {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    when {
+                        playing -> MaterialTheme.colorScheme.secondaryContainer
+                        focused -> MaterialTheme.colorScheme.surfaceVariant
+                        else -> Color.Transparent
+                    },
+                )
+                .clickable(onClick = onClick)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                border = BorderStroke(borderWidth, borderColor),
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                modifier = Modifier.width(88.dp).height(50.dp),
+            ) {
+                val bmp = thumbBitmap
+                if (bmp != null) {
+                    Image(
+                        bitmap = bmp.asImageBitmap(),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+            Text(
+                text = cue.text,
+                style = MaterialTheme.typography.bodyMedium.copy(localeList = JapaneseLocale),
+                fontWeight = if (focused) FontWeight.SemiBold else null,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (timeText.isNotEmpty()) {
+                Text(
+                    text = timeText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
     }

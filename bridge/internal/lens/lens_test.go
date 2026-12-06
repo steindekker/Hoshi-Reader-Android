@@ -184,3 +184,50 @@ func TestClientRecognizeAndRetry(t *testing.T) {
 		t.Fatalf("attempts = %d, want 2", attempts.Load())
 	}
 }
+
+func TestExtractBlocks(t *testing.T) {
+	resp := Response{
+		ContentLanguage: "ja",
+		Paragraphs: []Paragraph{
+			{
+				Box: &BoundingBox{CenterX: 0.5, CenterY: 0.8, Width: 0.6, Height: 0.1},
+				Lines: []Line{
+					{
+						Box:   &BoundingBox{CenterX: 0.5, CenterY: 0.8, Width: 0.6, Height: 0.08},
+						Words: []Word{{PlainText: "横書きのセリフ"}},
+					},
+				},
+			},
+			{
+				Box: &BoundingBox{CenterX: 0.9, CenterY: 0.5, Width: 0.04, Height: 0.4},
+				Lines: []Line{
+					{
+						Box:   &BoundingBox{CenterX: 0.9, CenterY: 0.5, Width: 0.04, Height: 0.4},
+						Words: []Word{{PlainText: "縦書き"}},
+					},
+				},
+			},
+			{
+				Box: &BoundingBox{CenterX: 0.1, CenterY: 0.1, Width: 0.1, Height: 0.05},
+				Lines: []Line{
+					{Words: []Word{{PlainText: "HP 100"}}},
+				},
+			},
+		},
+	}
+
+	blocks := ExtractBlocks(resp, 1920, 1080, ExtractOptions{JapaneseOnly: true})
+	if len(blocks) != 2 {
+		t.Fatalf("len(blocks) = %d, want 2", len(blocks))
+	}
+	// Ordered top-to-bottom: vertical block (y=0.5) before horizontal block (y=0.8).
+	if !blocks[0].Vertical || blocks[0].Text() != "縦書き" {
+		t.Fatalf("blocks[0] = %+v, want vertical 縦書き", blocks[0])
+	}
+	if blocks[1].Vertical || blocks[1].Text() != "横書きのセリフ" {
+		t.Fatalf("blocks[1] = %+v, want horizontal 横書きのセリフ", blocks[1])
+	}
+	if len(blocks[1].LineGeometries) != 1 || blocks[1].XMin < 0.19 || blocks[1].XMax > 0.81 {
+		t.Fatalf("unexpected geometry: %+v", blocks[1])
+	}
+}

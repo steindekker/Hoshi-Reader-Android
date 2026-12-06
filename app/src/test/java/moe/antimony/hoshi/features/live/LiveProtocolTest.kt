@@ -71,4 +71,43 @@ class LiveProtocolTest {
         assertEquals("mpv", status.sessions.single().id)
         assertEquals("nope", LiveProtocol.parseError("""{"error":"nope"}"""))
     }
+
+    @Test
+    fun parsesCueOcrBlocksAndConvertsToOcrTextBlocks() {
+        val frame = """
+            {
+              "type": "cues",
+              "sessionId": "ocr",
+              "trackId": "t1",
+              "mode": "append",
+              "cues": [
+                {
+                  "id": 1,
+                  "text": "会話ウィンドウ",
+                  "at": 1700000000000,
+                  "ocrBlocks": [
+                    {
+                      "xmin": 0.1,
+                      "ymin": 0.7,
+                      "xmax": 0.9,
+                      "ymax": 0.9,
+                      "lines": ["会話ウィンドウ"],
+                      "vertical": false,
+                      "lineGeometries": [
+                        {"xmin": 0.1, "ymin": 0.7, "xmax": 0.9, "ymax": 0.9, "rotation": 0.0}
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
+        val msg = LiveProtocol.parseSocketMessage(frame) as LiveSocketMessage.Cues
+        val cue = msg.cues.single()
+        assertTrue(cue.hasOcrOverlay)
+        val blocks = cue.toOcrTextBlocks()
+        assertEquals(1, blocks.size)
+        assertEquals(listOf("会話ウィンドウ"), blocks[0].lines)
+        assertEquals(1, blocks[0].lineGeometries?.size)
+    }
 }

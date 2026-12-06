@@ -166,6 +166,31 @@ func (c *Client) Recognize(ctx context.Context, img image.Image) (Response, erro
 	return decodeResponse(respBytes)
 }
 
+// ExtractedLineGeometry is a normalized (0..1) bounding box for one OCR line.
+type ExtractedLineGeometry struct {
+	XMin     float32
+	YMin     float32
+	XMax     float32
+	YMax     float32
+	Rotation float32 // degrees
+}
+
+// ExtractedBlock is one ordered, filtered OCR paragraph with normalized geometry.
+type ExtractedBlock struct {
+	XMin           float32
+	YMin           float32
+	XMax           float32
+	YMax           float32
+	Lines          []string
+	Vertical       bool
+	LineGeometries []ExtractedLineGeometry
+}
+
+// Text returns the lines joined with newlines.
+func (b ExtractedBlock) Text() string {
+	return strings.Join(b.Lines, "\n")
+}
+
 // RecognizeTexts runs Recognize and filters/orders the paragraphs into cue texts.
 func (c *Client) RecognizeTexts(ctx context.Context, img image.Image, opts ExtractOptions) ([]string, error) {
 	resp, err := c.Recognize(ctx, img)
@@ -173,6 +198,16 @@ func (c *Client) RecognizeTexts(ctx context.Context, img image.Image, opts Extra
 		return nil, err
 	}
 	return ExtractTexts(resp, opts), nil
+}
+
+// RecognizeBlocks runs Recognize and returns ordered, filtered OCR blocks with normalized geometry.
+func (c *Client) RecognizeBlocks(ctx context.Context, img image.Image, opts ExtractOptions) ([]ExtractedBlock, error) {
+	resp, err := c.Recognize(ctx, img)
+	if err != nil {
+		return nil, err
+	}
+	b := img.Bounds()
+	return ExtractBlocks(resp, b.Dx(), b.Dy(), opts), nil
 }
 
 func (c *Client) postWithRetry(ctx context.Context, payload []byte) ([]byte, error) {
@@ -344,6 +379,148 @@ func ExtractTexts(resp Response, opts ExtractOptions) []string {
 		return []string{strings.Join(texts, "\n")}
 	}
 	return texts
+}
+
+// ExtractBlocks converts a Lens Response into ordered, filtered OCR blocks with normalized geometry.
+// imgWidth and imgHeight are used to classify vertical vs horizontal text accurately on non-square images.
+func ExtractBlocks(resp Response, imgWidth, imgHeight int, opts ExtractOptions) []ExtractedBlock {
+	if len(resp.Paragraphs) == 0 {
+		return nil
+	}
+	if imgWidth <= 0 {
+		imgWidth = 1
+	}
+	if imgHeight <= 0 {
+		imgHeight = 1
+	}
+
+	ordered := append([]Paragraph(nil), resp.Paragraphs...)
+	sort.SliceStable(ordered, func(i, j int) bool {
+		yi, xi := sortKey(ordered[i].Box)
+		yj, xj := sortKey(ordered[j].Box)
+		if yi != yj {
+			return yi < yj
+		}
+		return xi < xj
+	})
+
+	blocks := make([]ExtractedBlock, 0, len(ordered))
+	for _, p := range ordered {
+		var lines []string
+		var lineGeos []ExtractedLineGeometry
+		allLinesHaveBox := true
+		verticalVotes := 0
+
+		for _, l := range p.Lines {
+			t := strings.TrimSpace(l.Text())
+			if t == "" {
+				continue
+			}
+			lines = append(lines, t)
+			box := l.Box
+			if box == nil {
+				allLinesHaveBox = false
+				box = p.Box
+			}
+			if box != nil {
+				geo := boxToGeometry(*box)
+				lineGeos = append(lineGeos, geo)
+				if isBoxVertical(*box, imgWidth, imgHeight) {
+					verticalVotes++
+				}
+			}
+		}
+		if len(lines) == 0 {
+			continue
+		}
+		joined := strings.Join(lines, "\n")
+		if opts.JapaneseOnly && !ContainsJapanese(joined) {
+			continue
+		}
+
+		var blockGeo ExtractedLineGeometry
+		switch {
+		case p.Box != nil:
+			blockGeo = boxToGeometry(*p.Box)
+		case len(lineGeos) > 0:
+			blockGeo = unionGeometries(lineGeos)
+		default:
+			continue
+		}
+		if blockGeo.XMax <= blockGeo.XMin || blockGeo.YMax <= blockGeo.YMin {
+			continue
+		}
+
+		vertical := verticalVotes*2 > len(lines)
+		if len(lineGeos) == 0 && p.Box != nil {
+			vertical = isBoxVertical(*p.Box, imgWidth, imgHeight)
+		}
+
+		var geos []ExtractedLineGeometry
+		if allLinesHaveBox && len(lineGeos) == len(lines) {
+			geos = lineGeos
+		}
+		blocks = append(blocks, ExtractedBlock{
+			XMin:           blockGeo.XMin,
+			YMin:           blockGeo.YMin,
+			XMax:           blockGeo.XMax,
+			YMax:           blockGeo.YMax,
+			Lines:          lines,
+			Vertical:       vertical,
+			LineGeometries: geos,
+		})
+	}
+	return blocks
+}
+
+func boxToGeometry(box BoundingBox) ExtractedLineGeometry {
+	hw := box.Width / 2
+	hh := box.Height / 2
+	return ExtractedLineGeometry{
+		XMin:     clamp01(box.CenterX - hw),
+		YMin:     clamp01(box.CenterY - hh),
+		XMax:     clamp01(box.CenterX + hw),
+		YMax:     clamp01(box.CenterY + hh),
+		Rotation: float32(float64(box.RotationZ) * 180 / math.Pi),
+	}
+}
+
+func isBoxVertical(box BoundingBox, imgWidth, imgHeight int) bool {
+	rot := math.Abs(float64(box.RotationZ))
+	if rot > 0.1 {
+		return math.Abs(rot-math.Pi/2) < 0.5
+	}
+	return float64(box.Width)*float64(imgWidth) <= float64(box.Height)*float64(imgHeight)
+}
+
+func unionGeometries(geos []ExtractedLineGeometry) ExtractedLineGeometry {
+	out := geos[0]
+	for _, g := range geos[1:] {
+		if g.XMin < out.XMin {
+			out.XMin = g.XMin
+		}
+		if g.YMin < out.YMin {
+			out.YMin = g.YMin
+		}
+		if g.XMax > out.XMax {
+			out.XMax = g.XMax
+		}
+		if g.YMax > out.YMax {
+			out.YMax = g.YMax
+		}
+	}
+	out.Rotation = 0
+	return out
+}
+
+func clamp01(v float32) float32 {
+	if v < 0 {
+		return 0
+	}
+	if v > 1 {
+		return 1
+	}
+	return v
 }
 
 func sortKey(box *BoundingBox) (int, float32) {

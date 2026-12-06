@@ -24,9 +24,10 @@ import (
 // SessionID is the protocol v2 session ID for OCR captures.
 const SessionID = "ocr"
 
-// Recognizer extracts ordered cue texts from an image (satisfied by *lens.Client).
+// Recognizer extracts ordered OCR blocks with normalized geometry from an image
+// (satisfied by *lens.Client).
 type Recognizer interface {
-	RecognizeTexts(ctx context.Context, img image.Image, opts lens.ExtractOptions) ([]string, error)
+	RecognizeBlocks(ctx context.Context, img image.Image, opts lens.ExtractOptions) ([]lens.ExtractedBlock, error)
 }
 
 // CaptureFunc grabs the screen for the given monitor setting.
@@ -215,7 +216,7 @@ func (s *Session) Trigger(ctx context.Context) ([]string, error) {
 		"window", frame.WindowTitle,
 	)
 
-	texts, err := s.ocr.RecognizeTexts(ctx, frame.Image, lens.ExtractOptions{
+	blocks, err := s.ocr.RecognizeBlocks(ctx, frame.Image, lens.ExtractOptions{
 		JapaneseOnly: s.cfg.JapaneseOnly,
 		JoinBlocks:   s.cfg.JoinBlocks,
 	})
@@ -231,18 +232,19 @@ func (s *Session) Trigger(ctx context.Context) ([]string, error) {
 	}
 
 	elapsed := time.Since(started).Round(time.Millisecond)
-	if len(texts) == 0 {
+	if len(blocks) == 0 {
 		s.log.Info("OCR finished with no matching text", "elapsed", elapsed)
 		return nil, nil
 	}
 
-	added := s.appendTexts(texts, frame.CapturedAt.UnixMilli())
-	if len(added) > 0 {
-		ids := make([]int64, len(added))
-		for i, c := range added {
-			ids[i] = c.ID
-		}
-		if err := s.cache.Put(frame.Image, ids, frame.CapturedAt); err != nil {
+	texts := make([]string, len(blocks))
+	for i, blk := range blocks {
+		texts[i] = blk.Text()
+	}
+
+	added := s.appendCapture(blocks, frame.CapturedAt.UnixMilli())
+	if added != nil {
+		if err := s.cache.Put(frame.Image, []int64{added.ID}, frame.CapturedAt); err != nil {
 			s.log.Warn("failed to cache screenshot", "err", err)
 		}
 	}
@@ -250,10 +252,10 @@ func (s *Session) Trigger(ctx context.Context) ([]string, error) {
 		Beep()
 	}
 
-	if len(added) > 0 {
-		s.log.Info("OCR pushed cues", "elapsed", elapsed, "count", len(added), "preview", previewCues(added))
+	if added != nil {
+		s.log.Info("OCR pushed capture cue", "elapsed", elapsed, "blocks", len(added.OcrBlocks), "preview", previewCues([]session.Cue{*added}))
 	} else {
-		s.log.Info("OCR finished; duplicate text skipped", "elapsed", elapsed)
+		s.log.Info("OCR finished; duplicate capture skipped", "elapsed", elapsed)
 	}
 	return texts, nil
 }
@@ -270,32 +272,62 @@ func (s *Session) setTitle(title string) {
 	}
 }
 
-func (s *Session) appendTexts(texts []string, atMs int64) []session.Cue {
-	s.stateMu.Lock()
-	var added []session.Cue
-	for _, raw := range texts {
-		t := strings.TrimSpace(raw)
-		if t == "" {
-			continue
+func (s *Session) appendCapture(blocks []lens.ExtractedBlock, atMs int64) *session.Cue {
+	ocrBlocks := make([]session.OcrBlock, 0, len(blocks))
+	summaryParts := make([]string, 0, len(blocks))
+	for i := len(blocks) - 1; i >= 0; i-- {
+		blk := blocks[i]
+		text := strings.TrimSpace(strings.Join(blk.Lines, ""))
+		if text != "" {
+			summaryParts = append(summaryParts, text)
 		}
-		if s.cfg.Dedupe && t == s.lastText {
-			continue
-		}
-		cue := session.Cue{
-			ID:   s.nextCue,
-			Text: t,
-			At:   atMs,
-		}
-		s.nextCue++
-		s.lastText = t
-		added = append(added, cue)
 	}
+	for _, blk := range blocks {
+		var geos []session.OcrLineGeometry
+		if len(blk.LineGeometries) == len(blk.Lines) {
+			geos = make([]session.OcrLineGeometry, len(blk.LineGeometries))
+			for i, g := range blk.LineGeometries {
+				geos[i] = session.OcrLineGeometry{
+					XMin:     g.XMin,
+					YMin:     g.YMin,
+					XMax:     g.XMax,
+					YMax:     g.YMax,
+					Rotation: g.Rotation,
+				}
+			}
+		}
+		ocrBlocks = append(ocrBlocks, session.OcrBlock{
+			XMin:           blk.XMin,
+			YMin:           blk.YMin,
+			XMax:           blk.XMax,
+			YMax:           blk.YMax,
+			Lines:          append([]string(nil), blk.Lines...),
+			Vertical:       blk.Vertical,
+			LineGeometries: geos,
+		})
+	}
+	summary := strings.Join(summaryParts, " · ")
+	if summary == "" || len(ocrBlocks) == 0 {
+		return nil
+	}
+
+	s.stateMu.Lock()
+	if s.cfg.Dedupe && summary == s.lastText {
+		s.stateMu.Unlock()
+		return nil
+	}
+	cue := session.Cue{
+		ID:        s.nextCue,
+		Text:      summary,
+		At:        atMs,
+		OcrBlocks: ocrBlocks,
+	}
+	s.nextCue++
+	s.lastText = summary
 	s.stateMu.Unlock()
 
-	if len(added) > 0 {
-		s.reg.AppendCues(SessionID, added...)
-	}
-	return added
+	s.reg.AppendCues(SessionID, cue)
+	return &cue
 }
 
 func previewCues(cues []session.Cue) string {

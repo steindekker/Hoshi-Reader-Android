@@ -265,12 +265,21 @@ internal class LiveRepository(
     }
 
     /** Fetches the cue's picture into the app cache for previewing (and later attaching) in the mining sheet. */
-    suspend fun fetchPreview(request: AnkiScreenshotRequest): LivePreviewResult =
-        when (val result = fetchScreenshot(request)) {
+    suspend fun fetchPreview(request: AnkiScreenshotRequest): LivePreviewResult {
+        val cue = request.cue
+        if (!request.animated && cue != null) {
+            previewCache.existing(cue)?.let { return LivePreviewResult.Ready(it.absolutePath) }
+        }
+        return when (val result = fetchScreenshot(request)) {
             is AnkiLiveMediaResult.Failure -> LivePreviewResult.Failed(result.message)
             is AnkiLiveMediaResult.Success -> withContext(ioDispatcher) {
                 try {
-                    LivePreviewResult.Ready(previewCache.write(result.bytes, liveImageExtension(result.mimeType)).absolutePath)
+                    val file = previewCache.write(
+                        bytes = result.bytes,
+                        extension = liveImageExtension(result.mimeType),
+                        cueKey = cue.takeIf { !request.animated },
+                    )
+                    LivePreviewResult.Ready(file.absolutePath)
                 } catch (e: IOException) {
                     LivePreviewResult.Failed(
                         UiText.Resource(R.string.live_picture_failed, UiText.Resource(R.string.live_media_reason_invalid)),
@@ -278,6 +287,7 @@ internal class LiveRepository(
                 }
             }
         }
+    }
 
     private fun cueBody(cue: AnkiLiveCueRef): Map<String, JsonPrimitive> = mapOf(
         "trackId" to JsonPrimitive(cue.trackId),
@@ -515,22 +525,40 @@ internal fun defaultLiveBackoffMillis(attempt: Int): Long =
 /** A small cache of picture previews; only the newest few files are kept. */
 internal class LivePreviewCache(
     private val directory: File,
-    private val keep: Int = 4,
+    private val keep: Int = 16,
 ) {
     private val counter = AtomicLong(0)
+    private val byCue = LinkedHashMap<AnkiLiveCueRef, File>()
 
     @Synchronized
-    fun write(bytes: ByteArray, extension: String): File {
+    fun existing(cue: AnkiLiveCueRef): File? {
+        val file = byCue[cue] ?: return null
+        return if (file.isFile && file.length() > 0L) {
+            file
+        } else {
+            byCue.remove(cue)
+            null
+        }
+    }
+
+    @Synchronized
+    fun write(bytes: ByteArray, extension: String, cueKey: AnkiLiveCueRef? = null): File {
         if (!directory.isDirectory && !directory.mkdirs()) throw IOException("Cannot create $directory")
         val name = "preview_%d_%06d.%s".format(System.currentTimeMillis(), counter.incrementAndGet() % 1_000_000, extension)
         val file = File(directory, name)
         file.writeBytes(bytes)
-        directory.listFiles()
+        if (cueKey != null) {
+            byCue[cueKey] = file
+        }
+        val evicted = directory.listFiles()
             .orEmpty()
             .filter { it.isFile }
             .sortedByDescending { it.name }
             .drop(keep)
-            .forEach { it.delete() }
+        evicted.forEach { old ->
+            old.delete()
+            byCue.entries.removeAll { it.value == old }
+        }
         return file
     }
 }

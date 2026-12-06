@@ -55,6 +55,10 @@ mpv offers all four; ingest sessions offer none.
 - `startMs` / `endMs`: present for timed cues (`video`, `web`), already
   shifted by the player's subtitle delay. Absent for `vn`.
 - `at`: when the bridge received the line (`vn`, live fallback cues).
+- `ocrBlocks`: optional array of OCR text blocks in normalized (`0..1`) image
+  coordinates (`xmin`, `ymin`, `xmax`, `ymax`, `lines`, optional `vertical` and
+  `lineGeometries`), sent by OCR capture sessions (`hoshi-ocr`) so clients can
+  overlay tappable text directly on the cue's cached screenshot.
 
 ### Playback
 

@@ -31,6 +31,7 @@ import moe.antimony.hoshi.features.dictionary.LookupPopupItem
 import moe.antimony.hoshi.features.dictionary.LookupPopupOptions
 import moe.antimony.hoshi.features.dictionary.createLookupPopupItem
 import moe.antimony.hoshi.features.dictionary.lookupOptions
+import moe.antimony.hoshi.features.ocr.OcrSelection
 import moe.antimony.hoshi.features.reader.ReaderSelectionData
 import moe.antimony.hoshi.ui.UiText
 
@@ -64,6 +65,16 @@ internal sealed interface LivePreviewState {
     data object Failed : LivePreviewState
 }
 
+internal sealed interface LiveOcrImageState {
+    data object Idle : LiveOcrImageState
+
+    data class Loading(val cueRef: AnkiLiveCueRef) : LiveOcrImageState
+
+    data class Ready(val cueRef: AnkiLiveCueRef, val path: String) : LiveOcrImageState
+
+    data class Failed(val cueRef: AnkiLiveCueRef, val message: UiText) : LiveOcrImageState
+}
+
 internal data class LiveUiState(
     val settings: LiveSettings = LiveSettings(),
     val hosts: List<LiveHostState> = emptyList(),
@@ -75,6 +86,10 @@ internal data class LiveUiState(
     val playingCueId: Long? = null,
     val focus: LiveFocus = LiveFocus(),
     val lookup: LiveLookupState = LiveLookupState(),
+    val ocrImage: LiveOcrImageState = LiveOcrImageState.Idle,
+    val ocrImagePaths: Map<AnkiLiveCueRef, String> = emptyMap(),
+    val ocrSelection: OcrSelection? = null,
+    val ocrActiveMatchCount: Int = 0,
     val dictionaryStyles: Map<String, String> = emptyMap(),
     val dictionarySettings: DictionarySettings = DictionarySettings(),
     val audioSettings: AudioSettings = AudioSettings(),
@@ -82,6 +97,10 @@ internal data class LiveUiState(
     val message: UiText? = null,
 ) {
     val focusedCue: LiveCue? get() = focus.cueId?.let { id -> activeSession?.cues?.firstOrNull { it.id == id } }
+    val focusedCueRef: AnkiLiveCueRef?
+        get() = activeSession?.let { session ->
+            focusedCue?.let { cue -> AnkiLiveCueRef(session.hostId, session.info.id, session.info.trackId, cue.id) }
+        }
     val showBackToPlaying: Boolean get() = playingCueId != null && focusedCue != null && focusedCue?.id != playingCueId
     val rootPopupId: String? get() = activeSession?.let { session -> focusedCue?.let { liveRootPopupId(session.key, it.id) } }
     val canControl: Boolean get() = activeSession?.info?.has(LiveCapability.Control) == true
@@ -96,6 +115,10 @@ private data class LiveLocalState(
     val playingCueId: Long? = null,
     val focus: LiveFocus = LiveFocus(),
     val lookup: LiveLookupState = LiveLookupState(),
+    val ocrImage: LiveOcrImageState = LiveOcrImageState.Idle,
+    val ocrImagePaths: Map<AnkiLiveCueRef, String> = emptyMap(),
+    val ocrSelection: OcrSelection? = null,
+    val ocrActiveMatchCount: Int = 0,
     val dictionaryStyles: Map<String, String> = emptyMap(),
     val dictionarySettings: DictionarySettings = DictionarySettings(),
     val audioSettings: AudioSettings = AudioSettings(),
@@ -126,6 +149,8 @@ internal class LiveViewModel internal constructor(
     private val ticks = MutableStateFlow(0L)
     private var observedProfileId: String? = null
     private var previewJob: Job? = null
+    private var ocrImageJob: Job? = null
+    private val inFlightThumbnails = mutableSetOf<AnkiLiveCueRef>()
 
     init {
         collectSettings()
@@ -156,6 +181,10 @@ internal class LiveViewModel internal constructor(
             playingCueId = local.playingCueId,
             focus = local.focus,
             lookup = local.lookup,
+            ocrImage = local.ocrImage,
+            ocrImagePaths = local.ocrImagePaths,
+            ocrSelection = local.ocrSelection,
+            ocrActiveMatchCount = local.ocrActiveMatchCount,
             dictionaryStyles = local.dictionaryStyles,
             dictionarySettings = local.dictionarySettings,
             audioSettings = local.audioSettings,
@@ -196,7 +225,12 @@ internal class LiveViewModel internal constructor(
         if (next.cueId == focus.cueId && next.sessionKey == focus.sessionKey) {
             copy(focus = next)
         } else {
-            copy(focus = next, lookup = LiveLookupState())
+            copy(
+                focus = next,
+                lookup = LiveLookupState(),
+                ocrSelection = null,
+                ocrActiveMatchCount = 0,
+            )
         }
 
     fun selectSession(sessionKey: String?) {
@@ -354,11 +388,137 @@ internal class LiveViewModel internal constructor(
     }
 
     fun setPopups(popups: List<LookupPopupItem>) {
-        updateLookup { it.copy(popups = popups) }
+        local.update { state ->
+            state.copy(
+                lookup = state.lookup.copy(popups = popups),
+                ocrSelection = if (popups.isEmpty()) null else state.ocrSelection,
+                ocrActiveMatchCount = if (popups.isEmpty()) 0 else state.ocrActiveMatchCount,
+            )
+        }
     }
 
     fun dismissRootPopup() {
-        updateLookup { LiveLookupState(clearSelectionSignal = it.clearSelectionSignal + 1) }
+        local.update { state ->
+            state.copy(
+                lookup = LiveLookupState(clearSelectionSignal = state.lookup.clearSelectionSignal + 1),
+                ocrSelection = null,
+                ocrActiveMatchCount = 0,
+            )
+        }
+        reconcile(repository.state.value)
+    }
+
+    /** Loads the cached screenshot for an OCR capture cue so the overlay can render it. */
+    fun requestOcrScreenshot(cueRef: AnkiLiveCueRef) {
+        val cachedPath = local.value.ocrImagePaths[cueRef]
+        if (cachedPath != null) {
+            local.update { it.copy(ocrImage = LiveOcrImageState.Ready(cueRef, cachedPath)) }
+            return
+        }
+        when (val current = local.value.ocrImage) {
+            is LiveOcrImageState.Loading if current.cueRef == cueRef -> return
+            is LiveOcrImageState.Ready if current.cueRef == cueRef -> return
+            else -> Unit
+        }
+        ocrImageJob?.cancel()
+        local.update { it.copy(ocrImage = LiveOcrImageState.Loading(cueRef)) }
+        ocrImageJob = scope.launch {
+            val next = when (val result = repository.fetchPreview(AnkiScreenshotRequest(cueRef, animated = false))) {
+                is LivePreviewResult.Ready -> LiveOcrImageState.Ready(cueRef, result.path)
+                is LivePreviewResult.Failed -> LiveOcrImageState.Failed(cueRef, result.message)
+            }
+            local.update { state ->
+                val updatedPaths = if (next is LiveOcrImageState.Ready) {
+                    state.ocrImagePaths + (cueRef to next.path)
+                } else {
+                    state.ocrImagePaths
+                }
+                val updatedImage = if ((state.ocrImage as? LiveOcrImageState.Loading)?.cueRef == cueRef) {
+                    next
+                } else {
+                    state.ocrImage
+                }
+                state.copy(ocrImage = updatedImage, ocrImagePaths = updatedPaths)
+            }
+        }
+    }
+
+    /** Pre-fetches a cue screenshot for transcript thumbnails without disturbing the main overlay state. */
+    fun ensureCueThumbnail(cueRef: AnkiLiveCueRef) {
+        if (cueRef in local.value.ocrImagePaths) return
+        if (!inFlightThumbnails.add(cueRef)) return
+        scope.launch {
+            try {
+                val result = repository.fetchPreview(AnkiScreenshotRequest(cueRef, animated = false))
+                if (result is LivePreviewResult.Ready) {
+                    local.update { state ->
+                        state.copy(ocrImagePaths = state.ocrImagePaths + (cueRef to result.path))
+                    }
+                }
+            } finally {
+                inFlightThumbnails.remove(cueRef)
+            }
+        }
+    }
+
+    /** Looks up a tapped word on an OCR screenshot block and opens a floating popup anchored to it. */
+    fun lookupOcrTap(
+        selection: OcrSelection,
+        readerSelection: ReaderSelectionData,
+        options: LookupPopupOptions,
+    ) {
+        val styles = local.value.dictionaryStyles.ifEmpty {
+            runCatching { lookupRepository.dictionaryStyles() }.getOrDefault(emptyMap())
+        }
+        val created = createLookupPopupItem(
+            selection = readerSelection,
+            options = options,
+            dictionaryStyles = styles,
+            lookup = { text, maxResults, scanLength ->
+                lookupRepository.lookup(text, maxResults, scanLength, options.dictionarySettings.lookupOptions())
+            },
+        )
+        if (created == null) {
+            dismissOcrPopups()
+            return
+        }
+        val state = uiState.value
+        val session = activeSession()
+        val cue = focusedCue()
+        val title = session?.let { it.info.title.ifBlank { state.hostName(it.hostId) } }.orEmpty()
+        val ref = if (session != null && cue != null) {
+            AnkiLiveCueRef(session.hostId, session.info.id, session.info.trackId, cue.id)
+        } else {
+            null
+        }
+        val screenshot = ref?.takeIf { session?.info?.has(LiveCapability.Screenshot) == true }
+            ?.let { AnkiScreenshotRequest(it, animated = false) }
+        val ankiContext = AnkiMiningContext(
+            sentence = selection.sentence,
+            sentenceOffset = selection.sentenceOffset,
+            documentTitle = title.ifBlank { null },
+            screenshot = screenshot,
+        )
+        val (popup, highlightCount) = created
+        val popupWithContext = popup.copy(state = popup.state.copy(ankiContext = ankiContext))
+        local.update { current ->
+            current.copy(
+                dictionaryStyles = styles,
+                ocrSelection = selection,
+                ocrActiveMatchCount = highlightCount,
+                lookup = current.lookup.copy(popups = listOf(popupWithContext)),
+            )
+        }
+    }
+
+    fun dismissOcrPopups() {
+        local.update { state ->
+            state.copy(
+                ocrSelection = null,
+                ocrActiveMatchCount = 0,
+                lookup = state.lookup.copy(popups = emptyList()),
+            )
+        }
         reconcile(repository.state.value)
     }
 

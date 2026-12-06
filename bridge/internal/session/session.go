@@ -41,13 +41,34 @@ const (
 	ModeAppend  = "append"
 )
 
-// Cue is one subtitle or text-hooker line.
+// OcrLineGeometry is the normalized (0..1) bounding box of one OCR text line.
+type OcrLineGeometry struct {
+	XMin     float32 `json:"xmin"`
+	YMin     float32 `json:"ymin"`
+	XMax     float32 `json:"xmax"`
+	YMax     float32 `json:"ymax"`
+	Rotation float32 `json:"rotation,omitempty"`
+}
+
+// OcrBlock is one recognized text block in normalized (0..1) image coordinates.
+type OcrBlock struct {
+	XMin           float32           `json:"xmin"`
+	YMin           float32           `json:"ymin"`
+	XMax           float32           `json:"xmax"`
+	YMax           float32           `json:"ymax"`
+	Lines          []string          `json:"lines"`
+	Vertical       bool              `json:"vertical,omitempty"`
+	LineGeometries []OcrLineGeometry `json:"lineGeometries,omitempty"`
+}
+
+// Cue is one subtitle, text-hooker line, or OCR capture.
 type Cue struct {
-	ID      int64  `json:"id"`
-	Text    string `json:"text"`
-	StartMs *int64 `json:"startMs,omitempty"`
-	EndMs   *int64 `json:"endMs,omitempty"`
-	At      int64  `json:"at,omitempty"`
+	ID        int64      `json:"id"`
+	Text      string     `json:"text"`
+	StartMs   *int64     `json:"startMs,omitempty"`
+	EndMs     *int64     `json:"endMs,omitempty"`
+	At        int64      `json:"at,omitempty"`
+	OcrBlocks []OcrBlock `json:"ocrBlocks,omitempty"`
 }
 
 // Timed reports whether the cue has a start and end time.

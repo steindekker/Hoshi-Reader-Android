@@ -3,6 +3,16 @@
 What's new and fixed in Hoshi Reader Android.
 Release notes before v1.3.0 are in [CHANGELOG_ARCHIVE.md](CHANGELOG_ARCHIVE.md).
 
+## [v1.10.0] - 2026-12-06
+
+### Added
+
+- `hoshi-ocr` captures now arrive as a single cue per capture with interactive OCR text boxes overlaid directly on the game screenshot in the Live tab; tap any word on the screenshot for a dictionary popup and Anki card with that block's sentence and the game screenshot attached, and browse recent captures via a screenshot thumbnail filmstrip.
+
+### Changed
+
+- On wide screens (unfolded foldables, tablets, and landscape phones), the Live tab now places the transcript in a collapsible right-side panel beside the dictionary lookup pane.
+
 ## [v1.9.0] - 2026-12-06
 
 ### Changed

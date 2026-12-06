@@ -8,6 +8,8 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import moe.antimony.hoshi.features.ocr.OcrLineGeometry
+import moe.antimony.hoshi.features.ocr.OcrTextBlock
 
 /** The hoshi-bridge protocol version this client implements (see bridge/PROTOCOL.md). */
 internal const val LiveProtocolVersion = 2
@@ -42,15 +44,69 @@ internal enum class LiveSessionKind {
 }
 
 @Serializable
+internal data class LiveOcrLineGeometry(
+    val xmin: Float,
+    val ymin: Float,
+    val xmax: Float,
+    val ymax: Float,
+    val rotation: Float = 0f,
+)
+
+@Serializable
+internal data class LiveOcrBlock(
+    val xmin: Float,
+    val ymin: Float,
+    val xmax: Float,
+    val ymax: Float,
+    val lines: List<String> = emptyList(),
+    val vertical: Boolean = false,
+    val lineGeometries: List<LiveOcrLineGeometry>? = null,
+)
+
+@Serializable
 internal data class LiveCue(
     val id: Long,
     val text: String,
     val startMs: Long? = null,
     val endMs: Long? = null,
     val at: Long = 0,
+    val ocrBlocks: List<LiveOcrBlock> = emptyList(),
 ) {
     val isTimed: Boolean get() = startMs != null && endMs != null
+    val hasOcrOverlay: Boolean get() = ocrBlocks.isNotEmpty()
 }
+
+internal fun LiveCue.toOcrTextBlocks(): List<OcrTextBlock> =
+    ocrBlocks.mapNotNull { block ->
+        val xmin = block.xmin.coerceIn(0f, 1f)
+        val ymin = block.ymin.coerceIn(0f, 1f)
+        val xmax = block.xmax.coerceIn(0f, 1f)
+        val ymax = block.ymax.coerceIn(0f, 1f)
+        val lines = block.lines.filter { it.isNotBlank() }
+        if (xmax <= xmin || ymax <= ymin || lines.isEmpty()) {
+            null
+        } else {
+            OcrTextBlock(
+                xmin = xmin,
+                ymin = ymin,
+                xmax = xmax,
+                ymax = ymax,
+                lines = lines,
+                vertical = block.vertical,
+                lineGeometries = block.lineGeometries
+                    ?.takeIf { it.size == lines.size }
+                    ?.map { geo ->
+                        OcrLineGeometry(
+                            xmin = geo.xmin.coerceIn(0f, 1f),
+                            ymin = geo.ymin.coerceIn(0f, 1f),
+                            xmax = geo.xmax.coerceIn(0f, 1f),
+                            ymax = geo.ymax.coerceIn(0f, 1f),
+                            rotation = geo.rotation,
+                        )
+                    },
+            )
+        }
+    }
 
 @Serializable
 internal data class LivePlayback(
