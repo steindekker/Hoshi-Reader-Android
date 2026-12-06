@@ -61,19 +61,34 @@ val hoshiSetupToken = providers.environmentVariable("HOSHI_SETUP_TOKEN").orNull?
 require(hoshiSetupToken.all { it.isLetterOrDigit() || it == '-' || it == '_' }) {
     "HOSHI_SETUP_TOKEN may only contain letters, digits, '-' and '_'."
 }
+val isCi = providers.environmentVariable("CI").isPresent
+val forceGitMetadata = providers.gradleProperty("hoshi.gitMetadata").orNull.toBoolean()
+val requestedReleaseVariant = gradle.startParameter.taskNames.any { it.lowercase().contains("release") }
+val useRealGitMetadata = isCi || forceGitMetadata || requestedReleaseVariant
+val debugAbis = (
+    providers.gradleProperty("debugAbi").orNull
+        ?: if (isCi) "arm64-v8a,x86_64" else "arm64-v8a"
+    ).split(",").map(String::trim).filter(String::isNotEmpty).distinct()
+require(debugAbis.isNotEmpty() && debugAbis.all { it in listOf("arm64-v8a", "armeabi-v7a", "x86_64") }) {
+    "debugAbi must be a comma-separated list of arm64-v8a, armeabi-v7a, x86_64."
+}
 val releaseAbi = providers.gradleProperty("releaseAbi").getOrElse("arm64-v8a")
 require(releaseAbi in listOf("arm64-v8a", "armeabi-v7a", "x86_64"))
 // Without CI's release properties, use the latest vX.Y.Z tag reachable from HEAD (none in a
 // shallow clone), encoded the same way release-apk.yml does: 1.5.0 is 1.5.0 (10500).
-val latestReleaseVersion = runCatching {
-    providers.exec {
-        commandLine("git", "describe", "--tags", "--abbrev=0", "--match", "v[0-9]*.[0-9]*.[0-9]*")
-        isIgnoreExitValue = true
-    }.standardOutput.asText.get().trim().removePrefix("v")
-}.getOrNull()?.takeIf { it.matches(Regex("""\d+\.\d+\.\d+""")) }
+val latestReleaseVersion = if (useRealGitMetadata) {
+    runCatching {
+        providers.exec {
+            commandLine("git", "describe", "--tags", "--abbrev=0", "--match", "v[0-9]*.[0-9]*.[0-9]*")
+            isIgnoreExitValue = true
+        }.standardOutput.asText.get().trim().removePrefix("v")
+    }.getOrNull()?.takeIf { it.matches(Regex("""\d+\.\d+\.\d+""")) }
+} else {
+    null
+}
 val releaseVersionName = providers.gradleProperty("releaseVersionName").orNull ?: latestReleaseVersion
 val buildCommitSha = providers.gradleProperty("buildCommitSha").orElse(
-    if (rootProject.file(".git").exists()) {
+    if (useRealGitMetadata && rootProject.file(".git").exists()) {
         providers.exec {
             workingDir(rootProject.projectDir)
             commandLine("git", "rev-parse", "HEAD")
@@ -209,7 +224,7 @@ android {
             applicationIdSuffix = ".debug"
             manifestPlaceholders["appLabel"] = "Hoshi Debug"
             ndk {
-                abiFilters += listOf("arm64-v8a", "x86_64")
+                abiFilters += debugAbis
             }
         }
         release {
@@ -369,22 +384,18 @@ val buildRustAndroidDebug by tasks.registering(Exec::class) {
     )
     inputs.dir(rustProjectDir.resolve("src"))
     inputs.property("androidNdkHome", androidNdkHome)
-    outputs.files(
-        rustDebugJniLibsDir.resolve("arm64-v8a/libhoshiepub.so"),
-        rustDebugJniLibsDir.resolve("x86_64/libhoshiepub.so"),
-    )
+    inputs.property("debugAbis", debugAbis.joinToString(","))
+    outputs.files(debugAbis.map { abi -> rustDebugJniLibsDir.resolve("$abi/libhoshiepub.so") })
 
     commandLine(
-        cargo,
-        "ndk",
-        "-t",
-        "arm64-v8a",
-        "-t",
-        "x86_64",
-        "-o",
-        rustDebugJniLibsDir.absolutePath,
-        "build",
-        "--lib",
+        listOf(cargo, "ndk") +
+            debugAbis.flatMap { abi -> listOf("-t", abi) } +
+            listOf(
+                "-o",
+                rustDebugJniLibsDir.absolutePath,
+                "build",
+                "--lib",
+            )
     )
 }
 

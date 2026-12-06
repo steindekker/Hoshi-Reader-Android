@@ -100,7 +100,9 @@ case "${1:-}" in
     "$ADB" emu kill || true
     while pgrep -f 'qemu-system.*-avd' >/dev/null; do sleep 1; done ;;
   install)
-    (cd "$ROOT" && ./gradlew assembleDebug)
+    abi=$("$ADB" shell getprop ro.product.cpu.abi 2>/dev/null | tr -d '\r' || true)
+    abi="${abi:-x86_64}"
+    (cd "$ROOT" && ./gradlew assembleDebug -PdebugAbi="$abi")
     "$ADB" install -r "$ROOT"/app/build/outputs/apk/debug/app-debug.apk ;;
   launch) "$ADB" shell am start -W -n "$DEBUG_PACKAGE/moe.antimony.hoshi.MainActivity" ;;
   ui) ui ;;
