@@ -327,6 +327,7 @@ data class AnkiMiningContext(
     val sentenceOffset: Int? = null,
     /** The chosen Bing image URL carried from the options sheet (pre-download). */
     val webImageUrl: String? = null,
+    val webImageFallbackUrl: String? = null,
     /** The downloaded, Anki-attached image ref the renderer emits (resolved in mineEntry). */
     val webImagePath: String? = null,
     /**

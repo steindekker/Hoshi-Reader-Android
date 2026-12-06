@@ -1973,11 +1973,19 @@ function createButtonSlot(kind, entryIndex, enabled = true, formatId = null, for
         'data-format-icon': formatIcon
     });
     slot.type = 'button';
-    slot.setAttribute('aria-label', kind === 'audio' ? 'Play audio' : kind === 'notes' ? 'Show Anki notes' : 'Add to Anki');
-    // Audio: tap plays, long press picks a source. Mine: tap opens mine with options,
-    // long press adds the card directly; once the card exists the same button opens it in
-    // Anki (long press still adds a duplicate when duplicates are allowed). The tap runs on
-    // pointerup because WebView sometimes drops the click that follows a touch.
+    slot.setAttribute(
+        'aria-label',
+        kind === 'audio'
+            ? 'Play audio'
+            : kind === 'notes'
+                ? 'Show Anki notes'
+                : kind === 'mineOptions'
+                    ? 'Add to Anki with options'
+                    : 'Add to Anki',
+    );
+    // Audio: tap plays, long press picks a source. Mine: tap adds the card directly (or opens
+    // the existing note once it exists). Mine options: tap opens the sentence & image picker.
+    // The tap runs on pointerup because WebView sometimes drops the click that follows a touch.
     const mineButtonsContainer = () => {
         const parent = slot.parentElement;
         return parent?.className === 'anki-format-actions' ? parent.parentElement : parent;
@@ -1990,23 +1998,17 @@ function createButtonSlot(kind, entryIndex, enabled = true, formatId = null, for
             if (mineSlotOpensNote(slot)) {
                 openExistingNote(entryIndex, formatId, mineButtonsContainer());
             } else {
-                mineEntryWithOptions(entryIndex, mineButtonsContainer(), formatId);
+                mineEntryAtIndex(entryIndex, formatId, mineButtonsContainer());
             }
+        } else if (kind === 'mineOptions') {
+            mineEntryWithOptions(entryIndex, mineButtonsContainer(), formatId);
         } else if (kind === 'notes') {
             showNotesAtIndex(entryIndex, formatId, slot.dataset.noteId || null);
         }
     };
     const longPressAction = kind === 'audio'
         ? () => showAudioCandidateMenu(entryIndex, slot)
-        : kind === 'mine'
-            ? () => {
-                if (mineSlotOpensNote(slot) && !window.allowDupes) {
-                    openExistingNote(entryIndex, formatId, mineButtonsContainer());
-                } else {
-                    mineEntryAtIndex(entryIndex, formatId, mineButtonsContainer());
-                }
-            }
-            : null;
+        : null;
     let longPressTimer = null;
     let longPressed = false;
     let pointerStart = null;
@@ -2111,6 +2113,7 @@ function applyButtonSlotVisualState(slot) {
     const iconName = kind === 'audio'
         ? (state === 'error' ? 'volume_off' : 'volume_up')
         : kind === 'notes' ? 'search'
+        : kind === 'mineOptions' ? 'pending'
         : formatIcon === 'circle' ? (state === 'duplicate' ? 'check_circle' : 'add_circle')
         : formatIcon === 'diamond' ? (state === 'duplicate' ? 'diamond_fill' : 'diamond')
         : (state === 'duplicate' ? 'check_box' : 'add_box');
@@ -2255,14 +2258,23 @@ function appendAnkiFormatButtons(container, entryIndex) {
             format.id,
             format.icon,
         );
+        const optionsButton = createButtonSlot(
+            'mineOptions',
+            entryIndex,
+            Boolean(window.ankiBackendAvailable && format.isValid),
+            format.id,
+            format.icon,
+        );
         const notesButton = createButtonSlot('notes', entryIndex, true, format.id, format.icon);
         setButtonSlotHidden(notesButton, true);
         if (placement === 'leading') {
             actions.appendChild(notesButton);
             actions.appendChild(mineButton);
+            actions.appendChild(optionsButton);
         } else {
             notesButton.dataset.placement = 'above';
             actions.appendChild(mineButton);
+            actions.appendChild(optionsButton);
             actions.appendChild(notesButton);
         }
         container.appendChild(actions);
@@ -2304,6 +2316,7 @@ async function refreshAnkiDuplicateStates(entryIndex, buttonsContainer, entry = 
     }
     formats.forEach((format) => {
         const mineSlot = buttonSlotInContainer(buttonsContainer, 'mine', entryIndex, format.id);
+        const optionsSlot = buttonSlotInContainer(buttonsContainer, 'mineOptions', entryIndex, format.id);
         const notesSlot = buttonSlotInContainer(buttonsContainer, 'notes', entryIndex, format.id);
         const isDuplicate = duplicateStateForFormat(states, format.id);
         // The separate notes button stays hidden: an existing card's add button opens it.
@@ -2311,12 +2324,17 @@ async function refreshAnkiDuplicateStates(entryIndex, buttonsContainer, entry = 
         if (isDuplicate === null) {
             // A missing result is not proof the word is a duplicate. Leave the button tappable.
             updateButtonSlot(mineSlot, { enabled: mineButtonEnabled(format, mineSlot) });
+            updateButtonSlot(optionsSlot, { enabled: Boolean(window.ankiBackendAvailable && format.isValid) });
+            setButtonSlotHidden(optionsSlot, false);
             return;
         }
         // A card created here counts as existing even before the duplicate index catches up.
         const exists = isDuplicate || Boolean(notesSlot?.dataset.noteId);
         updateButtonSlot(mineSlot, { state: exists ? 'duplicate' : 'default' });
         updateButtonSlot(mineSlot, { enabled: mineButtonEnabled(format, mineSlot) });
+        const hideOptions = exists && !window.allowDupes;
+        setButtonSlotHidden(optionsSlot, hideOptions);
+        updateButtonSlot(optionsSlot, { enabled: !hideOptions && Boolean(window.ankiBackendAvailable && format.isValid) });
     });
     return states !== null;
 }

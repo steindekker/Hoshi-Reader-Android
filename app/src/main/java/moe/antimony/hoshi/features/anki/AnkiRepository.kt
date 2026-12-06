@@ -345,8 +345,11 @@ internal class AnkiRepository(
                     ?: context.sentenceAudioPath?.takeIf { needsSentenceAudio }?.let { uploadSentence(it, required = true) },
                 sentenceAudioSuppressed = context.sentenceAudioSuppressed,
                 sentenceOffset = context.sentenceOffset,
-                webImagePath = context.webImageUrl?.takeIf { needsImage }?.let {
-                    addRemoteImage(it, activeBackend, settings.backendKind)
+                webImagePath = context.webImageUrl?.takeIf { needsImage }?.let { primaryUrl ->
+                    addRemoteImage(primaryUrl, activeBackend, settings.backendKind)
+                        ?: context.webImageFallbackUrl
+                            ?.takeIf { it.isNotBlank() && it != primaryUrl }
+                            ?.let { addRemoteImage(it, activeBackend, settings.backendKind) }
                 },
                 screenshotPath = screenshot?.ref,
             )
@@ -611,7 +614,11 @@ internal class AnkiRepository(
                 connectTimeout = 8_000
                 readTimeout = 8_000
                 instanceFollowRedirects = true
-                setRequestProperty("User-Agent", "Mozilla/5.0")
+                setRequestProperty(
+                    "User-Agent",
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+                )
+                setRequestProperty("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
             }
             val contentType: String?
             val data: ByteArray

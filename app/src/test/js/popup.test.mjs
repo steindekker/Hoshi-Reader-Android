@@ -880,13 +880,14 @@ test('popup places Anki formats before audio and folds open-card into the add bu
     );
     const [wordActions, sentenceActions, audioButton] = buttons.children;
     assert.equal(wordActions.className, 'anki-format-actions');
-    assert.deepEqual(wordActions.children.map((child) => child.dataset.kind), ['notes', 'mine']);
+    assert.deepEqual(wordActions.children.map((child) => child.dataset.kind), ['notes', 'mine', 'mineOptions']);
     assert.equal(wordActions.children[0].hidden, true);
     assert.equal(wordActions.children[1].dataset.state, 'duplicate');
     assert.equal(wordActions.children[1].disabled, false);
+    assert.equal(wordActions.children[2].hidden, true);
     assert.equal(sentenceActions.className, 'anki-format-actions');
-    assert.deepEqual(sentenceActions.children.map((child) => child.dataset.kind), ['mine', 'notes']);
-    assert.equal(sentenceActions.children[1].hidden, true);
+    assert.deepEqual(sentenceActions.children.map((child) => child.dataset.kind), ['mine', 'mineOptions', 'notes']);
+    assert.equal(sentenceActions.children[2].hidden, true);
     assert.equal(audioButton.dataset.kind, 'audio');
 });
 
@@ -1513,7 +1514,7 @@ test('popup builds Yomitan-compatible phonetic transcriptions Anki HTML', () => 
     );
 });
 
-test('mine button tap opens mine with options and long press adds directly', async () => {
+test('mine button adds directly and mineOptions button opens mine with options', async () => {
     const { context, mineEntryMessages, mineWithOptionsMessages } = popupContext({
         duplicateStates: { word: false },
     });
@@ -1523,27 +1524,26 @@ test('mine button tap opens mine with options and long press adds directly', asy
     const header = context.createEntryHeader({ expression: '猫', reading: 'ねこ' }, 0);
     const buttons = header.children.find((child) => child.className === 'header-buttons');
     const mineSlot = descendants(buttons).find((child) => child.dataset.kind === 'mine');
+    const optionsSlot = descendants(buttons).find((child) => child.dataset.kind === 'mineOptions');
     const event = { preventDefault() {}, stopPropagation() {} };
     await new Promise((resolve) => setImmediate(resolve));
 
-    assert.equal(descendants(buttons).some((child) => child.dataset.kind === 'mineOptions'), false);
+    assert.ok(optionsSlot);
 
-    mineSlot.dispatch('click', event);
-    await new Promise((resolve) => setImmediate(resolve));
-    assert.equal(mineWithOptionsMessages.length, 1);
-    assert.equal(mineWithOptionsMessages[0].expression, '猫');
-    assert.equal(mineWithOptionsMessages[0].formatId, 'word');
-    assert.equal(mineEntryMessages.length, 0);
-
-    mineSlot.dispatch('contextmenu', event);
     mineSlot.dispatch('click', event);
     await new Promise((resolve) => setImmediate(resolve));
     assert.equal(mineEntryMessages.length, 1);
     assert.equal(mineEntryMessages[0].formatId, 'word');
+    assert.equal(mineWithOptionsMessages.length, 0);
+
+    optionsSlot.dispatch('click', event);
+    await new Promise((resolve) => setImmediate(resolve));
     assert.equal(mineWithOptionsMessages.length, 1);
+    assert.equal(mineWithOptionsMessages[0].expression, '猫');
+    assert.equal(mineWithOptionsMessages[0].formatId, 'word');
 });
 
-test('mine button pointerup opens options once when the click is dropped', async () => {
+test('mineOptions button pointerup opens options once when the click is dropped', async () => {
     const { context, mineWithOptionsMessages } = popupContext({
         duplicateStates: { word: false },
     });
@@ -1552,7 +1552,7 @@ test('mine button pointerup opens options once when the click is dropped', async
     context.window.lookupEntries = [{ expression: '猫', reading: 'ねこ', glossaries: [] }];
     const header = context.createEntryHeader({ expression: '猫', reading: 'ねこ' }, 0);
     const buttons = header.children.find((child) => child.className === 'header-buttons');
-    const mineSlot = descendants(buttons).find((child) => child.dataset.kind === 'mine');
+    const optionsSlot = descendants(buttons).find((child) => child.dataset.kind === 'mineOptions');
     const event = {
         clientX: 4,
         clientY: 6,
@@ -1561,10 +1561,10 @@ test('mine button pointerup opens options once when the click is dropped', async
     };
     await new Promise((resolve) => setImmediate(resolve));
 
-    mineSlot.dispatch('pointerdown', event);
-    mineSlot.dispatch('pointerup', event);
+    optionsSlot.dispatch('pointerdown', event);
+    optionsSlot.dispatch('pointerup', event);
     await flushAsyncWork();
-    mineSlot.dispatch('click', event);
+    optionsSlot.dispatch('click', event);
     await flushAsyncWork();
 
     assert.equal(mineWithOptionsMessages.length, 1);

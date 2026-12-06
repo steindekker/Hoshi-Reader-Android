@@ -3,6 +3,16 @@
 What's new and fixed in Hoshi Reader Android.
 Release notes before v1.3.0 are in [CHANGELOG_ARCHIVE.md](CHANGELOG_ARCHIVE.md).
 
+## [v1.9.0] - 2026-12-06
+
+### Changed
+
+- Replaced the long-press mining gesture with two side-by-side buttons: **Add** (`+`) sends the card immediately using the current sentence, and **Options** (`⋯`) opens the example sentence and image picker.
+
+### Fixed
+
+- Fall back to the Bing CDN thumbnail when an original web image host blocks direct download (e.g. HTTP 403) so picked images still attach to Anki cards.
+
 ## [v1.8.0] - 2026-12-03
 
 ### Added

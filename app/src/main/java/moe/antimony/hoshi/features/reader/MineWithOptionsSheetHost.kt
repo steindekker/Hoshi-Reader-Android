@@ -32,8 +32,8 @@ internal sealed interface MineImageChoice {
     /** The book cover — only offered when the surface carries one (the reader). */
     data object Cover : MineImageChoice
 
-    /** A Bing image at [url], downloaded and attached on mine. */
-    data class Web(val url: String) : MineImageChoice
+    /** A Bing image at [url] (with CDN [fallbackUrl] if the origin host blocks hotlinking). */
+    data class Web(val url: String, val fallbackUrl: String? = null) : MineImageChoice
 
     /**
      * The game screenshot — only offered when the context carries a screenshot request (the VN
@@ -62,12 +62,18 @@ internal fun augmentedMiningContext(
 ): AnkiMiningContext {
     val withSentence = if (picked != null) base.copy(sentence = picked, sentenceOffset = null) else base
     return when (image) {
-        MineImageChoice.None -> withSentence.copy(coverPath = null, webImageUrl = null, screenshot = null)
-        MineImageChoice.Cover -> withSentence.copy(webImageUrl = null, screenshot = null)
-        is MineImageChoice.Web -> withSentence.copy(coverPath = null, webImageUrl = image.url, screenshot = null)
+        MineImageChoice.None -> withSentence.copy(coverPath = null, webImageUrl = null, webImageFallbackUrl = null, screenshot = null)
+        MineImageChoice.Cover -> withSentence.copy(webImageUrl = null, webImageFallbackUrl = null, screenshot = null)
+        is MineImageChoice.Web -> withSentence.copy(
+            coverPath = null,
+            webImageUrl = image.url,
+            webImageFallbackUrl = image.fallbackUrl,
+            screenshot = null,
+        )
         is MineImageChoice.Screenshot -> withSentence.copy(
             coverPath = null,
             webImageUrl = null,
+            webImageFallbackUrl = null,
             screenshot = withSentence.screenshot?.copy(localPath = image.localPath),
         )
     }
