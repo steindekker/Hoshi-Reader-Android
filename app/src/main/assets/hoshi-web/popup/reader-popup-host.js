@@ -140,6 +140,7 @@
         const message = {
             type: 'renderPopup',
             popupId: payload.id,
+            resultKey: payload.contentKey || payload.id,
             entriesCount: payload.entriesCount || 0,
             initialEntryJson: payload.initialEntryJson || null
         };
@@ -656,6 +657,12 @@
         record?.iframe.contentWindow?.postMessage({ type: 'reply', popupId, id, body }, ORIGIN);
     }
 
+    function refreshAnkiDuplicates() {
+        for (const record of frames.values()) {
+            record.iframe.contentWindow?.postMessage({ type: 'refreshAnkiDuplicates' }, ORIGIN);
+        }
+    }
+
     function highlightSelection(popupId, count) {
         const record = frames.get(popupId);
         record?.iframe.contentWindow?.postMessage({ type: 'highlightSelection', count }, ORIGIN);
@@ -665,14 +672,12 @@
         const record = frames.get(popupId);
         if (!record) return;
         record.iframe.contentWindow?.postMessage({ type: 'navigateBack' }, ORIGIN);
-        postNative({ name: 'navigateBack', popupId });
     }
 
     function navigateForward(popupId) {
         const record = frames.get(popupId);
         if (!record) return;
         record.iframe.contentWindow?.postMessage({ type: 'navigateForward' }, ORIGIN);
-        postNative({ name: 'navigateForward', popupId });
     }
 
     function navigateTopTerm(direction) {
@@ -860,6 +865,7 @@
     window.hoshiReaderPopupHost = {
         renderStack,
         resolveMessage,
+        refreshAnkiDuplicates,
         highlightSelection,
         navigateBack,
         navigateForward,

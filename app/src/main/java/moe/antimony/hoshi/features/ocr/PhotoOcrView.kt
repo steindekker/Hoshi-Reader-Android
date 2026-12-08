@@ -117,7 +117,7 @@ import moe.antimony.hoshi.features.reader.ReaderSelectionData
 import moe.antimony.hoshi.features.reader.ReaderSelectionRect
 import moe.antimony.hoshi.features.reader.ReaderSettings
 import moe.antimony.hoshi.features.reader.readerLookupPopupIframeUrl
-import moe.antimony.hoshi.features.reader.readerPopupBooleanMapJson
+import moe.antimony.hoshi.features.reader.readerPopupAnkiDuplicatesJson
 import moe.antimony.hoshi.features.reader.readerPopupMineReplyJson
 import moe.antimony.hoshi.ui.asString
 import moe.antimony.hoshi.ui.resolve
@@ -524,7 +524,7 @@ internal fun PhotoOcrView(
             is ReaderLookupPopupBridgeMessage.DuplicateCheck -> {
                 val messageId = message.messageId ?: return
                 ankiViewModel.duplicateStatesAsync(message.valuesByHandlebar) { states ->
-                    replyIframeMessage(message.popupId, messageId, readerPopupBooleanMapJson(states))
+                    replyIframeMessage(message.popupId, messageId, readerPopupAnkiDuplicatesJson(states))
                 }
             }
             is ReaderLookupPopupBridgeMessage.MineEntry -> {
@@ -567,16 +567,10 @@ internal fun PhotoOcrView(
                     replyIframeMessage(message.popupId, messageId, shown.toString())
                 }
             }
-            is ReaderLookupPopupBridgeMessage.NavigateBack -> {
-                bumpHistory(message.popupId) {
-                    if (it.backCount > 0) it.copy(backCount = it.backCount - 1, forwardCount = it.forwardCount + 1) else null
-                }
+            is ReaderLookupPopupBridgeMessage.HistoryNavigated -> {
+                childHistories = childHistories + (message.popupId to message.counts)
             }
-            is ReaderLookupPopupBridgeMessage.NavigateForward -> {
-                bumpHistory(message.popupId) {
-                    if (it.forwardCount > 0) it.copy(backCount = it.backCount + 1, forwardCount = it.forwardCount - 1) else null
-                }
-            }
+            is ReaderLookupPopupBridgeMessage.LookupRedirectCommitted,
             is ReaderLookupPopupBridgeMessage.ContentReady,
             is ReaderLookupPopupBridgeMessage.ScrollState,
             is ReaderLookupPopupBridgeMessage.SourceHistoryRestored,

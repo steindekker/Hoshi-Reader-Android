@@ -29,12 +29,16 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import moe.antimony.hoshi.R
+import moe.antimony.hoshi.content.ContentLanguageProfile
 import moe.antimony.hoshi.epub.BookShelf
 import moe.antimony.hoshi.epub.BookEntry
 import moe.antimony.hoshi.epub.BookEpubFile
 import moe.antimony.hoshi.epub.BookMetadata
 import moe.antimony.hoshi.epub.BookReadingState
 import moe.antimony.hoshi.epub.SeriesLibrary
+import moe.antimony.hoshi.ui.theme.HoshiReaderTheme
+import moe.antimony.hoshi.features.sync.SyncDirection
+import moe.antimony.hoshi.features.sync.SyncMode
 import moe.antimony.hoshi.features.sync.SyncProvider
 import moe.antimony.hoshi.features.sync.Timestamped
 import moe.antimony.hoshi.features.sync.SyncSettings
@@ -102,7 +106,7 @@ class BookReadActionsTest {
             val books = listOf(entry, second)
             val catalog = resolveBookSeries(books, library)
             MaterialTheme {
-                BookSeriesEditDialog(entry, catalog, library, onSetSeries = { choice ->
+                BookSeriesEditDialog(entry, catalog, library, ContentLanguageProfile.Japanese, onSetSeries = { choice ->
                     seriesWrites += choice
                     library = library.assignBooks(setOf(entry.metadata.seriesMembershipKey), choice, catalog)
                 }, onSaveVolume = { volume, done ->
@@ -162,7 +166,10 @@ class BookReadActionsTest {
         val choices = mutableListOf<SeriesChoice>()
         compose.setContent {
             MaterialTheme {
-                SeriesPickerDialog(catalog, current = null, onChoose = { choices += it }, onDismiss = {})
+                SeriesPickerDialog(
+                    catalog, current = null, contentLanguageProfile = ContentLanguageProfile.Japanese,
+                    onChoose = { choices += it }, onDismiss = {},
+                )
             }
         }
         val auto = compose.onNodeWithText(context.getString(R.string.bookshelf_series_auto_recognize))
@@ -304,15 +311,42 @@ class BookReadActionsTest {
         compose.runOnIdle { assertEquals(1, exported) }
     }
 
+    @Test fun manualSyncSubmenuReturnsToBookOrSubmitsOneDirectionInInkMode() {
+        val directions = mutableListOf<SyncDirection?>()
+        setContent(
+            syncSettings = SyncSettings(enabled = true, provider = SyncProvider.Ttu, mode = SyncMode.Manual),
+            eInk = true,
+            onSync = { directions += it },
+        )
+        val sync = compose.onNodeWithText(context.getString(R.string.bookshelf_sync))
+        val importAction = compose.onNodeWithText(context.getString(R.string.action_import))
+        sync.performScrollTo().performClick()
+        importAction.assertIsDisplayed()
+        androidx.test.espresso.Espresso.pressBack()
+        importAction.assertDoesNotExist()
+        compose.runOnIdle { assertEquals(emptyList<SyncDirection?>(), directions) }
+
+        sync.performClick()
+        importAction.performClick()
+        compose.runOnIdle {
+            assertEquals(listOf(SyncDirection.ImportFromTtu), directions)
+            assertEquals(false, expanded)
+        }
+    }
+
     private fun assertMainMenu() {
         compose.onNodeWithText(context.getString(R.string.bookshelf_mark)).assertIsDisplayed()
         compose.onNodeWithText(context.getString(R.string.bookshelf_read)).assertDoesNotExist()
         compose.onNodeWithText(context.getString(R.string.bookshelf_unread)).assertDoesNotExist()
     }
 
-    private fun setContent(syncSettings: SyncSettings = SyncSettings()) {
+    private fun setContent(
+        syncSettings: SyncSettings = SyncSettings(),
+        eInk: Boolean = false,
+        onSync: (SyncDirection?) -> Unit = {},
+    ) {
         compose.setContent {
-            MaterialTheme {
+            HoshiReaderTheme(eInkMode = eInk) {
                 BookContextMenu(
                     entry = entry, readingState = readingState, shelves = (1..25).map { BookShelf("Shelf $it", emptyList()) }, currentShelfName = "Shelf 1",
                     hideMove = false, expanded = expanded, onDismiss = { expanded = false },
@@ -321,7 +355,7 @@ class BookReadActionsTest {
                     onDeleteCandidate = {}, onExportCandidate = { exported++ },
                     profileState = ProfileState(listOf(HoshiProfile("ja", "Japanese profile", "ja"), HoshiProfile("en", "Study English", "en")),
                         "ja", "ja", null, emptyMap()),
-                    onSetBookProfile = { _, id -> assigned += id }, syncSettings = syncSettings, onSyncBook = { _, _ -> }, onDownloadBook = {},
+                    onSetBookProfile = { _, id -> assigned += id }, syncSettings = syncSettings, onSyncBook = { _, direction -> onSync(direction) }, onDownloadBook = {},
                 )
                 unreadCandidate?.let {
                     MarkUnreadConfirmationDialog(it, onConfirm = { confirmed++; unreadCandidate = null },

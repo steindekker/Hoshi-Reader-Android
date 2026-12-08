@@ -13,6 +13,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -78,7 +81,7 @@ data class AnkiUiState(
         get() {
             val backendAvailable = when (settings.backendKind) {
                 AnkiBackendKind.AnkiDroid -> isAnkiDroidAvailable
-                AnkiBackendKind.AnkiConnect -> isAnkiConnectReachable
+                AnkiBackendKind.AnkiConnect -> settings.ankiConnectEndpoint() != null
             }
             val formats = settings.effectiveCardFormats().map { format ->
                 val deckExists = availableDecks.any { deck ->
@@ -165,7 +168,30 @@ internal class AnkiViewModel @Inject constructor(
     private var exclusionsJob: Job? = null
     private var fetchRequestGeneration = 0L
 
+    internal fun popupDuplicateChanges() = combine(
+        repository.queuedNotes.map { notes -> notes.map { it.id } }.distinctUntilChanged(),
+        repository.queueConnection,
+    ) { ids, connection -> ids to connection }
+
+    internal fun currentMiningTarget(): AnkiMiningTarget? {
+        val state = uiState.value
+        if (state.settingsLoadState !is SettingsLoadState.Loaded) return null
+        return AnkiMiningTarget(state.profileId ?: return null, state.settings.connectionIdentity)
+    }
+
     init {
+        viewModelScope.launch {
+            repository.queueConnection.collect { connection ->
+                _uiState.update { state ->
+                    val target = state.profileId?.let { AnkiProfileSettings(it, state.settings).connectionTarget }
+                    if (connection == null || connection.target != target) state
+                    else state.copy(
+                        isAnkiConnectReachable = connection.reachable,
+                        ankiConnectMessage = if (connection.reachable) null else UiText.Resource(R.string.anki_fetch_connect_ankiconnect_failed),
+                    )
+                }
+            }
+        }
         viewModelScope.launch {
             combine(repository.profileIds, settingsRetry) { profileId, _ -> profileId }.onEach { profileId ->
                 if (activeProfileId != profileId) {
@@ -192,7 +218,8 @@ internal class AnkiViewModel @Inject constructor(
                     }
                 }
             }.collectLatest { profileId ->
-                repository.settings.settingsLoadStates().collectLatest settings@ { loadState ->
+                repository.profileSettings.filter { it.profileId == profileId }.map { it.settings }
+                    .settingsLoadStates().collectLatest settings@ { loadState ->
                     if (activeProfileId != profileId) return@settings
                     val settings = (loadState as? SettingsLoadState.Loaded)?.value
                     if (settings == null) {
@@ -429,7 +456,9 @@ internal class AnkiViewModel @Inject constructor(
     fun updateBackendKind(value: AnkiBackendKind) {
         invalidateFetchRequests()
         viewModelScope.launch {
-            repository.updateSettings { it.copy(backendKind = value) }
+            repository.updateSettings {
+                if (it.backendKind == value) it else it.copy(backendKind = value).withoutAnkiCatalog()
+            }
         }
     }
 
@@ -437,10 +466,8 @@ internal class AnkiViewModel @Inject constructor(
         invalidateFetchRequests()
         viewModelScope.launch {
             repository.updateSettings {
-                it.copy(
-                    ankiConnectUrl = value,
-                    backendKind = AnkiBackendKind.AnkiConnect,
-                )
+                val updated = it.copy(ankiConnectUrl = value, backendKind = AnkiBackendKind.AnkiConnect)
+                if (it.ankiConnectEndpoint() != updated.ankiConnectEndpoint()) updated.withoutAnkiCatalog() else updated
             }
             _uiState.value = _uiState.value.copy(isAnkiConnectReachable = false, ankiConnectMessage = null)
         }
@@ -460,7 +487,7 @@ internal class AnkiViewModel @Inject constructor(
     }
 
     fun pingAnkiConnect() {
-        val profileId = activeProfileId
+        val target = currentMiningTarget() ?: return
         connectionJob?.cancel()
         connectionJob = viewModelScope.launch {
             _uiState.value = _uiState.value.copy(
@@ -468,7 +495,7 @@ internal class AnkiViewModel @Inject constructor(
                 ankiConnectMessage = null,
             )
             val result = repository.pingAnkiConnect()
-            if (activeProfileId != profileId) return@launch
+            if (currentMiningTarget() != target) return@launch
             when (result) {
                 AnkiConnectConnectionResult.Connected -> _uiState.value = _uiState.value.copy(
                     isConnectingAnkiConnect = false,
@@ -531,11 +558,14 @@ internal class AnkiViewModel @Inject constructor(
         rawPayload: String,
         context: AnkiMiningContext,
         onWarning: (Throwable) -> Unit,
+        expectedTarget: AnkiMiningTarget? = currentMiningTarget(),
     ): AnkiMineResult {
+        if (expectedTarget == null) return AnkiMineResult(added = false)
         var synchronizationFailure: Throwable? = null
         val result = repository.mineEntryWithResult(
             rawPayload, context, _uiState.value.availableDecks, _uiState.value.availableNoteTypes, formatId,
             onSynchronizationFailure = { synchronizationFailure = it },
+            expectedTarget = expectedTarget,
         )
         synchronizationFailure?.let { error ->
             reportPopupOperationFailure(error, onWarning, UiText.Resource(R.string.anki_sync_failed))
@@ -548,7 +578,8 @@ internal class AnkiViewModel @Inject constructor(
         rawPayload: String,
         context: AnkiMiningContext,
         onWarning: (Throwable) -> Unit,
-    ): Boolean = minePreparedEntryWithResult(formatId, rawPayload, context, onWarning).added
+        expectedTarget: AnkiMiningTarget? = currentMiningTarget(),
+    ): Boolean = minePreparedEntryWithResult(formatId, rawPayload, context, onWarning, expectedTarget = expectedTarget).added
 
     fun mineEntryWithResultAsync(
         formatId: String?,
@@ -566,9 +597,16 @@ internal class AnkiViewModel @Inject constructor(
         onSynchronizationFailure: (Throwable) -> Unit = onError,
         onResult: (AnkiMineResult) -> Unit,
     ) {
+        val target = currentMiningTarget()
         viewModelScope.launch {
             val result = runCatching {
-                minePreparedEntryWithResult(formatId, rawPayload, context, onWarning = onSynchronizationFailure)
+                minePreparedEntryWithResult(
+                    formatId,
+                    rawPayload,
+                    context,
+                    onWarning = onSynchronizationFailure,
+                    expectedTarget = target,
+                )
             }.getOrElse { error ->
                 reportPopupOperationFailure(error, onError)
                 AnkiMineResult(added = false)
@@ -584,9 +622,10 @@ internal class AnkiViewModel @Inject constructor(
         onWarning: (Throwable) -> Unit = onError,
         onResult: (Boolean) -> Unit,
     ) {
+        val target = currentMiningTarget()
         viewModelScope.launch {
             val mined = runCatching {
-                minePreparedEntry(formatId, rawPayload, context, onWarning)
+                minePreparedEntry(formatId, rawPayload, context, onWarning, expectedTarget = target)
             }.getOrElse { error -> reportPopupOperationFailure(error, onError) }
             onResult(mined)
         }
@@ -606,10 +645,14 @@ internal class AnkiViewModel @Inject constructor(
         mineEntryWithResultAsync(formatId, rawPayload, context, onWarning) { onResult(it.added) }
     }
 
-    fun duplicateStatesAsync(valuesByHandlebar: Map<String, String>, onResult: (Map<String, Boolean>) -> Unit) {
+    fun duplicateStatesAsync(valuesByHandlebar: Map<String, String>, onResult: (Map<String, AnkiDuplicateState>) -> Unit) {
+        val target = currentMiningTarget()
+        val state = _uiState.value
         viewModelScope.launch {
             onResult(runCatching {
-                repository.duplicateStates(valuesByHandlebar, _uiState.value.availableDecks, _uiState.value.availableNoteTypes)
+                if (target == null) emptyMap() else repository.popupDuplicateStates(
+                    valuesByHandlebar, state.availableDecks, state.availableNoteTypes, expectedTarget = target,
+                )
             }.getOrElse { error ->
                 if (error is CancellationException) throw error
                 ErrorDiagnosticEvents.buffer.record(UiText.Resource(R.string.anki_operation_failed), error)
@@ -666,3 +709,12 @@ internal class AnkiViewModel @Inject constructor(
         }
     }
 }
+
+
+private fun AnkiSettings.withoutAnkiCatalog(): AnkiSettings = copy(
+    availableDecks = emptyList(),
+    availableNoteTypes = emptyList(),
+    selectedDeckId = null,
+    selectedNoteTypeId = null,
+    cardFormats = cardFormats.map { it.copy(selectedDeckId = null, selectedNoteTypeId = null) },
+)

@@ -351,6 +351,10 @@ internal class LiveViewModel internal constructor(
         }
     }
 
+    fun restoreRootPopupHistory(backCount: Int, forwardCount: Int) {
+        updateLookup { it.copy(backCount = backCount, forwardCount = forwardCount) }
+    }
+
     fun restoreRootSourceHistory(sentenceOffset: Int?) {
         val text = focusedCue()?.text ?: return
         if (sentenceOffset != null && sentenceOffset !in 0..text.length) return

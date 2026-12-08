@@ -7,6 +7,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
 import moe.antimony.hoshi.R
+import moe.antimony.hoshi.di.IoDispatcher
 import moe.antimony.hoshi.dictionary.DictionaryRepository
 import moe.antimony.hoshi.dictionary.DictionaryCategory
 import moe.antimony.hoshi.dictionary.DictionaryType
@@ -19,13 +20,19 @@ import moe.antimony.hoshi.ui.UiText
 import moe.antimony.hoshi.ui.ErrorDiagnosticEvents
 import moe.antimony.hoshi.ui.withErrorDetails
 import java.io.File
+import java.io.IOException
 import java.net.URL
 import java.security.MessageDigest
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
@@ -51,8 +58,142 @@ internal class AnkiRepository(
     private val ankiFieldEnricher: CardEnricher = CardEnricher.None,
     dictionaryChangeVersions: Flow<Long> = flowOf(0L),
     private val wordAudioDownloader: AnkiWordAudioDownloader = AnkiWordAudioDownloader(),
+    private val io: CoroutineDispatcher = Dispatchers.IO,
 ) {
     private val miningWrites = Mutex()
+    private val sending = Mutex()
+    private val queue by lazy { AnkiConnectQueue(context.noBackupFilesDir.resolve("anki-connect-queue"), io, ::requestQueueSend) }
+    private val sendingState = MutableStateFlow(false)
+    val isSendingQueue = sendingState.asStateFlow()
+    val queuedNotes get() = queue.notes
+    private val sendRequests = MutableStateFlow(0L)
+    val requestedSends = sendRequests.asStateFlow()
+    private val connection = MutableStateFlow<AnkiQueueConnection?>(null)
+    val queueConnection = connection.asStateFlow()
+    @Volatile private var lastQueueProbeNanos = System.nanoTime() - QueueProbeIntervalNanos
+
+    suspend fun loadQueue() = queue.load()
+
+    fun requestQueueSend() {
+        sendRequests.update { it + 1 }
+    }
+
+    suspend fun removeQueuedNote(profileId: String, id: String) = withContext(io) {
+        sending.withLock {
+            queue.load()
+            if (profileSettings.first().profileId == profileId &&
+                queue.notes.value.any { it.id == id && it.destination.profileId == profileId }
+            ) queue.remove(id)
+        }
+    }
+
+    suspend fun removeQueuedNotesForDeletedProfiles(existingProfiles: () -> Set<String>?) {
+        sending.withLock { queue.removeDeletedProfiles(existingProfiles) }
+    }
+
+    /** Returns whether the foreground scheduler should retry with backoff. */
+    suspend fun sendQueuedNotes(
+        checkConnectionWhenEmpty: Boolean = false,
+        isForeground: () -> Boolean = { true },
+    ): Boolean = withContext(io) {
+        if (!isForeground()) return@withContext false
+        if (!sending.tryLock()) return@withContext checkConnectionWhenEmpty
+        try {
+            queue.load()
+            val target = profileSettings.first().connectionTarget ?: return@withContext false
+            val notes = queue.notes.value.filter { it.destination == target.destination }
+            if (notes.isEmpty() && !checkConnectionWhenEmpty) return@withContext false
+
+            suspend fun currentSettings(): AnkiSettings? {
+                val snapshot = profileSettings.first()
+                return snapshot.settings.takeIf { isForeground() && snapshot.connectionTarget == target }
+            }
+
+            if (currentSettings() == null) return@withContext false
+            sendingState.value = notes.isNotEmpty()
+            val backend = ankiConnectBackendFactory(target.endpoint, target.apiKey)
+            lastQueueProbeNanos = System.nanoTime()
+            val reachable = try {
+                backend.checkAvailability()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                if (currentSettings() != null) connection.value = AnkiQueueConnection(target, false)
+                return@withContext notes.isNotEmpty() && error !is AnkiConnectRequestException
+            }
+            if (currentSettings() == null) return@withContext false
+            connection.value = AnkiQueueConnection(target, reachable)
+            if (!reachable) return@withContext notes.isNotEmpty()
+
+            var sent = false
+            var retry = false
+            for (note in notes) {
+                if (currentSettings() == null) break
+                var adding = false
+                try {
+                    for (media in note.media) {
+                        val file = queue.mediaFile(note, media)
+                        val bytes = try {
+                            file.readBytes()
+                        } catch (error: IOException) {
+                            throw AnkiQueueMediaWriteException(error)
+                        }
+                        if (currentSettings() == null) break
+                        if (backend is AnkiConnectBackend && media.filename.startsWith(AnkiCoverMediaPrefix + "_") &&
+                            backend.hasStoredMedia(media.filename)
+                        ) continue
+                        if (currentSettings() == null) break
+                        val reference = backend.addMediaFromBytes(bytes, media.filename, media.mimeType)
+                        if (reference == null) throw IOException("AnkiConnect did not confirm the media upload")
+                    }
+                    if (currentSettings() == null) break
+                    val started = note.copy(addStarted = true, error = null)
+                    queue.update(started)
+                    val options = currentSettings()
+                    if (options == null) {
+                        withContext(NonCancellable) { queue.update(note) }
+                        break
+                    }
+                    adding = true
+                    val added = backend.addNote(
+                        note.deck, note.noteType, note.fields, note.tags, options.allowDupes,
+                        options.duplicateScope, options.checkDuplicatesAcrossAllModels,
+                    )
+                    if (!added) throw IOException("AnkiConnect did not confirm card creation")
+                    withContext(NonCancellable) { queue.remove(note.id) }
+                    sent = true
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: AnkiConnectRequestException) {
+                    withContext(NonCancellable) {
+                        if (adding && error.isDuplicateRejection) queue.remove(note.id)
+                        else queue.update(note.copy(error = error.message, addStarted = !adding && note.addStarted))
+                    }
+                } catch (error: AnkiQueueMediaWriteException) {
+                    queue.update(note.copy(error = error.message))
+                } catch (error: Exception) {
+                    // A malformed reply can leave the result of addNote unknown.
+                    if (!adding) queue.update(note.copy(error = error.message))
+                    if (currentSettings() != null) connection.value = AnkiQueueConnection(target, false)
+                    retry = true
+                    break
+                }
+            }
+            if (sent && currentSettings()?.ankiConnectForceSync == true) {
+                try {
+                    backend.sync()
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    ErrorDiagnosticEvents.buffer.record(UiText.Resource(R.string.anki_sync_failed), error)
+                }
+            }
+            retry
+        } finally {
+            sendingState.value = false
+            sending.unlock()
+        }
+    }
 
     @Inject
     constructor(
@@ -66,6 +207,7 @@ internal class AnkiRepository(
         ankiFieldEnricher: CardEnricher,
         dictionaryMutationCoordinator: DictionaryMutationCoordinator,
         wordAudioDownloader: AnkiWordAudioDownloader,
+        @IoDispatcher io: CoroutineDispatcher,
     ) : this(
         context = context,
         ankiDroidBackendFactory = ankiDroidBackendFactory::create,
@@ -88,6 +230,7 @@ internal class AnkiRepository(
         ankiFieldEnricher = ankiFieldEnricher,
         dictionaryChangeVersions = dictionaryMutationCoordinator.state.map { it.completedChangeVersion }.distinctUntilChanged(),
         wordAudioDownloader = wordAudioDownloader,
+        io = io,
     )
 
     internal constructor(
@@ -117,6 +260,7 @@ internal class AnkiRepository(
     )
 
     val settings: Flow<AnkiSettings> = settingsRepository.settings
+    val profileSettings = settingsRepository.profileSettings
     val profileIds: Flow<String> = settingsRepository.profileIds
 
     val excludedDictionaries: Flow<List<String>> = combine(settings, dictionaryChangeVersions) { _, _ ->
@@ -235,7 +379,8 @@ internal class AnkiRepository(
     }
 
     suspend fun pingAnkiConnect(): AnkiConnectConnectionResult = withContext(Dispatchers.IO) {
-        val currentSettings = settings.first()
+        val snapshot = profileSettings.first()
+        val currentSettings = snapshot.settings
         val endpoint = runCatching {
             AnkiConnectUrlValidator.requireValidEndpoint(currentSettings.ankiConnectUrl).toString()
         }.getOrElse { error ->
@@ -245,6 +390,12 @@ internal class AnkiRepository(
         }
         try {
             if (ankiConnectBackendFactory(endpoint, currentSettings.ankiConnectApiKey).checkAvailability()) {
+                snapshot.connectionTarget?.let { target ->
+                    if (profileSettings.first().connectionTarget == target) {
+                        connection.value = AnkiQueueConnection(target, true)
+                        requestQueueSend()
+                    }
+                }
                 AnkiConnectConnectionResult.Connected
             } else {
                 AnkiConnectConnectionResult.Error(UiText.Resource(R.string.anki_fetch_connect_ankiconnect_failed))
@@ -265,7 +416,10 @@ internal class AnkiRepository(
         onSynchronizationFailure: (Throwable) -> Unit = { error ->
             ErrorDiagnosticEvents.buffer.record(UiText.Resource(R.string.anki_sync_failed), error)
         },
-    ): Boolean = mineEntryWithResult(rawPayload, context, decks, noteTypes, formatId, onSynchronizationFailure).added
+        expectedTarget: AnkiMiningTarget? = null,
+    ): Boolean = mineEntryWithResult(
+        rawPayload, context, decks, noteTypes, formatId, onSynchronizationFailure, expectedTarget,
+    ).added
 
     suspend fun mineEntryWithResult(
         rawPayload: String,
@@ -276,15 +430,21 @@ internal class AnkiRepository(
         onSynchronizationFailure: (Throwable) -> Unit = { error ->
             ErrorDiagnosticEvents.buffer.record(UiText.Resource(R.string.anki_sync_failed), error)
         },
-    ): AnkiMineResult = withContext(Dispatchers.IO) {
+        expectedTarget: AnkiMiningTarget? = null,
+    ): AnkiMineResult = withContext(io) {
         val notAdded = AnkiMineResult(added = false)
-        val settings = settings.first()
+        val snapshot = profileSettings.first()
+        if (expectedTarget != null && expectedTarget != snapshot.miningTarget) return@withContext notAdded
+        val settings = snapshot.settings
         val termDictionaries = loadTermDictionaries()
         val format = settings.resolveAnkiCardFormat(formatId) ?: return@withContext notAdded
-        val activeBackend = activeBackendOrError(settings).getOrThrow()
-        if (!activeBackend.checkAvailability()) return@withContext notAdded
-        val availableDecks = decks.ifEmpty { activeBackend.fetchDecks() }
-        val availableNoteTypes = noteTypes.ifEmpty { activeBackend.fetchNoteTypes() }
+        val connectTarget = snapshot.connectionTarget
+        val isConnect = settings.backendKind == AnkiBackendKind.AnkiConnect
+        val directBackend = if (isConnect) null else activeBackendOrError(settings).getOrThrow()
+        if (isConnect && connectTarget == null) return@withContext notAdded
+        if (directBackend?.checkAvailability() == false) return@withContext notAdded
+        val availableDecks = if (isConnect) settings.availableDecks else decks.ifEmpty { directBackend!!.fetchDecks() }
+        val availableNoteTypes = if (isConnect) settings.availableNoteTypes else noteTypes.ifEmpty { directBackend!!.fetchNoteTypes() }
         val deck = availableDecks.firstOrNull { it.id == format.selectedDeckId }
             ?: format.selectedDeckName?.let { name -> availableDecks.firstOrNull { it.name == name } }
             ?: return@withContext notAdded
@@ -312,7 +472,7 @@ internal class AnkiRepository(
 
         var screenshot: MediaAttachment? = null
         var sentenceAudio: MediaAttachment? = null
-        val noteId = miningWrites.withLock {
+        suspend fun renderNote(activeBackend: AnkiNoteMedia): RenderedAnkiNote? {
             coroutineContext.ensureActive()
             // An explicitly picked web image wins, so the Deck is only contacted without one.
             screenshot = context.screenshot
@@ -327,7 +487,7 @@ internal class AnkiRepository(
                     runCatching { addHashedMediaFile(path, "hoshi_sasayaki", activeBackend, settings.backendKind) }
                 }
                 return uploaded.getOrElse { error ->
-                    if (error is CancellationException || required) throw error
+                    if (error is CancellationException || error is AnkiQueueMediaWriteException || required) throw error
                     ErrorDiagnosticEvents.buffer.record(UiText.Resource(R.string.anki_operation_failed), error)
                     null
                 }
@@ -376,18 +536,48 @@ internal class AnkiRepository(
                     .let(::normalizeAnkiDictionaryHtml)
             }.filterValues { it.isNotBlank() }
 
+            val tags = AnkiHandlebarRenderer.renderTags(
+                template = enrichment.protect(format.tags),
+                payload = mediaPayload,
+                context = mediaContext,
+                selectedGlossaryFallback = settings.selectedGlossaryFallback,
+                termDictionaries = termDictionaries,
+            ).let(enrichment::fill).split(Regex("\\s+")).filter { it.isNotBlank() }.toSet()
+            return RenderedAnkiNote(fields, tags)
+        }
+
+        if (connectTarget != null) {
+            queue.enqueue(existingMatch = { existing, prepared ->
+                val key = noteType.fields.firstOrNull()?.let(prepared.fields::get).orEmpty()
+                !settings.allowDupes && existing.matches(prepared.destination, deck, noteType, key, settings)
+            }) { id, directory ->
+                val media = AnkiQueueMediaWriter(directory)
+                val rendered = renderNote(media) ?: return@enqueue null
+                if (profileSettings.first().miningTarget != snapshot.miningTarget) return@enqueue null
+                val word = noteType.fields.firstOrNull()?.let(rendered.fields::get).orEmpty()
+                val referenced = media.files.filter { file -> rendered.fields.values.any { file.filename in it } }
+                for (file in media.files - referenced.toSet()) directory.resolve(file.filename).delete()
+                AnkiQueuedNote(
+                    id, connectTarget.destination, System.currentTimeMillis(), payload.expression.ifBlank { word },
+                    deck, noteType, rendered.fields, rendered.tags, referenced,
+                )
+            } ?: return@withContext notAdded
+            cardAddedEvents.publish(AnkiCardAdded(payload.expression))
+            return@withContext AnkiMineResult(
+                added = true,
+                warnings = listOfNotNull(screenshot?.warning, sentenceAudio?.warning),
+            )
+        }
+
+        val activeBackend = checkNotNull(directBackend)
+        val noteId = miningWrites.withLock {
+            val rendered = renderNote(activeBackend) ?: return@withLock null
             coroutineContext.ensureActive()
             activeBackend.addNoteReturning(
                 deck = deck,
                 noteType = noteType,
-                fieldsByName = fields,
-                tags = AnkiHandlebarRenderer.renderTags(
-                    template = enrichment.protect(format.tags),
-                    payload = mediaPayload,
-                    context = mediaContext,
-                    selectedGlossaryFallback = settings.selectedGlossaryFallback,
-                    termDictionaries = termDictionaries,
-                ).let(enrichment::fill).split(Regex("\\s+")).filter { it.isNotBlank() }.toSet(),
+                fieldsByName = rendered.fields,
+                tags = rendered.tags,
                 allowDupes = settings.allowDupes,
                 duplicateScope = settings.duplicateScope,
                 checkDuplicatesAcrossAllModels = settings.checkDuplicatesAcrossAllModels,
@@ -398,10 +588,7 @@ internal class AnkiRepository(
             cardAddedEvents.publish(AnkiCardAdded(payload.expression))
             try {
                 coroutineContext.ensureActive()
-                when (settings.backendKind) {
-                    AnkiBackendKind.AnkiConnect -> if (settings.ankiConnectForceSync) activeBackend.sync()
-                    AnkiBackendKind.AnkiDroid -> if (settings.ankiDroidForceSync) activeBackend.sync()
-                }
+                if (settings.ankiDroidForceSync) activeBackend.sync()
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
@@ -420,7 +607,7 @@ internal class AnkiRepository(
     /** Attaches the Live cue's sentence audio; any failure only produces a warning so mining continues. */
     private suspend fun addLiveSentenceAudio(
         cue: AnkiLiveCueRef,
-        activeBackend: AnkiBackend,
+        activeBackend: AnkiNoteMedia,
         backendKind: AnkiBackendKind,
     ): MediaAttachment {
         val result = try {
@@ -453,7 +640,7 @@ internal class AnkiRepository(
     /** Attaches the game screenshot; any failure only produces a warning so mining continues. */
     private suspend fun addScreenshot(
         request: AnkiScreenshotRequest,
-        activeBackend: AnkiBackend,
+        activeBackend: AnkiNoteMedia,
         backendKind: AnkiBackendKind,
     ): MediaAttachment {
         val attachFailed = UiText.Resource(R.string.live_picture_attach_failed)
@@ -493,18 +680,35 @@ internal class AnkiRepository(
         }
     }
 
-    suspend fun duplicateStates(
+    suspend fun popupDuplicateStates(
         valuesByHandlebar: Map<String, String>,
         decks: List<AnkiDeck>,
         noteTypes: List<AnkiNoteType>,
-    ): Map<String, Boolean> = withContext(Dispatchers.IO) {
-        val settings = settings.first()
-        val activeBackend = activeBackendOrError(settings).getOrElse {
-            return@withContext emptyMap()
+        expectedTarget: AnkiMiningTarget? = null,
+        probeConnect: Boolean = false,
+    ): Map<String, AnkiDuplicateState> = withContext(io) {
+        val snapshot = profileSettings.first()
+        if (expectedTarget != null && snapshot.miningTarget != expectedTarget) return@withContext emptyMap()
+        val settings = snapshot.settings
+        val activeBackend = activeBackendOrError(settings).getOrElse { return@withContext emptyMap() }
+        val isConnect = settings.backendKind == AnkiBackendKind.AnkiConnect
+        val target = snapshot.connectionTarget
+        val availableDecks: List<AnkiDeck>
+        val availableNoteTypes: List<AnkiNoteType>
+        val reachable: Boolean
+        if (isConnect) {
+            queue.load()
+            reachable = if (probeConnect) activeBackend.isAvailable() else connection.value == AnkiQueueConnection(target ?: return@withContext emptyMap(), true)
+            if (!reachable && System.nanoTime() - lastQueueProbeNanos >= QueueProbeIntervalNanos) requestQueueSend()
+            availableDecks = settings.availableDecks
+            availableNoteTypes = settings.availableNoteTypes
+        } else {
+            if (!activeBackend.checkAvailability()) return@withContext emptyMap()
+            reachable = true
+            availableDecks = decks.ifEmpty { activeBackend.fetchDecks() }
+            availableNoteTypes = noteTypes.ifEmpty { activeBackend.fetchNoteTypes() }
         }
-        if (!activeBackend.checkAvailability()) return@withContext emptyMap()
-        val availableDecks = decks.ifEmpty { activeBackend.fetchDecks() }
-        val availableNoteTypes = noteTypes.ifEmpty { activeBackend.fetchNoteTypes() }
+        val pending = if (isConnect) queue.notes.value else emptyList()
         settings.cardFormats.associate { format ->
             val deck = availableDecks.firstOrNull { it.id == format.selectedDeckId }
                 ?: format.selectedDeckName?.let { name -> availableDecks.firstOrNull { it.name == name } }
@@ -512,20 +716,29 @@ internal class AnkiRepository(
                 ?: format.selectedNoteTypeName?.let { name -> availableNoteTypes.firstOrNull { it.name == name } }
             val firstFieldHandlebar = noteType?.fields?.firstOrNull()?.let(format.fieldMappings::get)
             val key = firstFieldHandlebar?.let(valuesByHandlebar::get).orEmpty()
-            val duplicate = if (deck == null || noteType == null || key.isBlank()) {
-                false
+            val state = if (deck == null || noteType == null || key.isBlank()) {
+                AnkiDuplicateState(false, false)
             } else {
-                activeBackend.isDuplicate(
+                val local = target != null && pending.any { it.matches(target.destination, deck, noteType, key, settings) }
+                val remote = reachable && activeBackend.isDuplicate(
                     deck = deck,
                     noteType = noteType,
                     key = key,
                     duplicateScope = settings.duplicateScope,
                     checkDuplicatesAcrossAllModels = settings.checkDuplicatesAcrossAllModels,
                 )
+                AnkiDuplicateState(local || remote, remote)
             }
-            format.id to duplicate
-        }
+            format.id to state
+        }.takeIf { expectedTarget == null || profileSettings.first().miningTarget == expectedTarget }.orEmpty()
     }
+
+    suspend fun duplicateStates(
+        valuesByHandlebar: Map<String, String>,
+        decks: List<AnkiDeck>,
+        noteTypes: List<AnkiNoteType>,
+    ): Map<String, Boolean> = popupDuplicateStates(valuesByHandlebar, decks, noteTypes, probeConnect = true)
+        .mapValues { it.value.isDuplicate }
 
     suspend fun showNotes(
         formatId: String,
@@ -595,6 +808,8 @@ internal class AnkiRepository(
         )
     }
 
+    private data class RenderedAnkiNote(val fields: Map<String, String>, val tags: Set<String>)
+
     private data class PreparedWordAudio(val media: AnkiAudioMediaFile, val bytes: ByteArray)
 
     private suspend fun prepareWordAudio(url: String): PreparedWordAudio? =
@@ -608,7 +823,7 @@ internal class AnkiRepository(
             PreparedWordAudio(ankiAudioMediaFile(url, data), data)
         }
 
-    private suspend fun addRemoteImage(url: String, activeBackend: AnkiBackend, backendKind: AnkiBackendKind): String? =
+    private suspend fun addRemoteImage(url: String, activeBackend: AnkiNoteMedia, backendKind: AnkiBackendKind): String? =
         runCatching {
             val conn = (URL(url).openConnection() as java.net.HttpURLConnection).apply {
                 connectTimeout = 8_000
@@ -641,22 +856,32 @@ internal class AnkiRepository(
             addMediaFile(file.absolutePath, file.name, media.mimeType, activeBackend, backendKind)
         }.onFailure { Log.w(TAG, "Failed to add remote image", it) }.getOrNull()
 
-    private suspend fun addWordAudio(audio: PreparedWordAudio, activeBackend: AnkiBackend, backendKind: AnkiBackendKind): String? =
+    private suspend fun addWordAudio(audio: PreparedWordAudio, activeBackend: AnkiNoteMedia, backendKind: AnkiBackendKind): String? =
         optionalMedia {
             coroutineContext.ensureActive()
-            val file = mediaCacheFile(audio.media.preferredName)
-            file.writeBytes(audio.bytes)
-            addMediaFile(file.absolutePath, file.name, audio.media.mimeType, activeBackend, backendKind)
+            if (backendKind == AnkiBackendKind.AnkiConnect) {
+                activeBackend.addMediaFromBytes(audio.bytes, audio.media.preferredName, audio.media.mimeType)
+            } else {
+                val file = mediaCacheFile(audio.media.preferredName)
+                file.writeBytes(audio.bytes)
+                addMediaFile(file.absolutePath, file.name, audio.media.mimeType, activeBackend, backendKind)
+            }
         }
 
-    private suspend fun addDictionaryMedia(media: DictionaryMedia, activeBackend: AnkiBackend, backendKind: AnkiBackendKind): String? =
+    private suspend fun addDictionaryMedia(media: DictionaryMedia, activeBackend: AnkiNoteMedia, backendKind: AnkiBackendKind): String? =
         optionalMedia {
             val data = loadDictionaryMedia(media) ?: return@optionalMedia null
             coroutineContext.ensureActive()
-            val file = mediaCacheFile("hoshi_dict_${sha1Hex(data)}.${media.path.substringAfterLast('.', "bin")}")
-            file.writeBytes(data)
-            addMediaFile(file.absolutePath, file.name, mimeTypeForPath(media.path), activeBackend, backendKind)
-                ?.let(::ankiInlineMediaReference)
+            val name = "hoshi_dict_${sha1Hex(data)}.${media.path.substringAfterLast('.', "bin")}"
+            val mimeType = mimeTypeForPath(media.path)
+            val reference = if (backendKind == AnkiBackendKind.AnkiConnect) {
+                activeBackend.addMediaFromBytes(data, name, mimeType)
+            } else {
+                val file = mediaCacheFile(name)
+                file.writeBytes(data)
+                addMediaFile(file.absolutePath, file.name, mimeType, activeBackend, backendKind)
+            }
+            reference?.let(::ankiInlineMediaReference)
         }
 
     private inline fun <T> optionalMedia(block: () -> T?): T? = try {
@@ -664,6 +889,7 @@ internal class AnkiRepository(
     } catch (error: CancellationException) {
         throw error
     } catch (error: Exception) {
+        if (error is AnkiQueueMediaWriteException) throw error
         ErrorDiagnosticEvents.buffer.record(UiText.Resource(R.string.anki_operation_failed), error)
         null
     }
@@ -671,7 +897,7 @@ internal class AnkiRepository(
     private suspend fun addHashedMediaFile(
         path: String,
         prefix: String,
-        activeBackend: AnkiBackend,
+        activeBackend: AnkiNoteMedia,
         backendKind: AnkiBackendKind,
     ): String? {
         coroutineContext.ensureActive()
@@ -691,7 +917,7 @@ internal class AnkiRepository(
         path: String,
         preferredName: String,
         mimeType: String,
-        activeBackend: AnkiBackend,
+        activeBackend: AnkiNoteMedia,
         backendKind: AnkiBackendKind,
     ): String? {
         val file = File(path).takeIf { it.isFile } ?: return null
@@ -803,6 +1029,7 @@ private fun isSupportedAnkiAudioExtension(extension: String): Boolean =
 private fun sha1Hex(data: ByteArray): String =
     MessageDigest.getInstance("SHA-1").digest(data).joinToString("") { "%02x".format(it) }
 
+private const val QueueProbeIntervalNanos = 15_000_000_000L
 private const val AnkiCoverMediaPrefix = "hoshi_cover"
 
 private const val TAG = "AnkiRepository"

@@ -28,6 +28,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -39,7 +40,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -91,6 +94,7 @@ import moe.antimony.hoshi.features.audio.withLocalizedSourceNames
 import moe.antimony.hoshi.features.audio.WordAudioPlayer
 import moe.antimony.hoshi.features.anki.AnkiMiningPayload
 import moe.antimony.hoshi.features.anki.AnkiViewModel
+import moe.antimony.hoshi.features.anki.withAnkiMiningContext
 import moe.antimony.hoshi.features.anki.AnkiOperationErrorDialog
 import moe.antimony.hoshi.features.dictionary.DictionaryImageRequestHandler
 import moe.antimony.hoshi.features.dictionary.lookupOptions
@@ -401,6 +405,7 @@ fun ReaderWebView(
         readerLookupPopupIframeUrl(readerPopupIframeDocument.hashCode())
     }
     val readerPageRestoring = stateHolder.isWebViewRestoring
+    RefreshAnkiPopupDuplicates(webView, ankiViewModel, ankiUiState.popupSettings.useAnkiConnect && !readerPageRestoring)
     LaunchedEffect(webView, readerPopupIframeUrl, readerPageRestoring) {
         if (readerPageRestoring) return@LaunchedEffect
         webView?.evaluateJavascript(
@@ -782,6 +787,7 @@ fun ReaderWebView(
     }
     fun setLookupPopups(nextPopups: List<LookupPopupItem>) {
         val activeIds = nextPopups.mapTo(mutableSetOf()) { it.id }
+        readerPopupBridgeHolder.discardLookupRedirectsExcept(activeIds)
         readerPopupHistories = readerPopupHistories.filterKeys(activeIds::contains)
         rootSelectionHighlight = rootSelectionHighlight?.takeIf { highlight ->
             highlight.popupId == null || highlight.popupId in activeIds
@@ -894,7 +900,6 @@ fun ReaderWebView(
         stateHolder.enterFocusModeForReaderInteraction()
         startStatisticsForProgressChangeIfNeeded()
         val savedPosition = stateHolder.recordDisplayedProgress(progress)
-        stateHolder.clearForwardHistoryAfterManualMovement()
         recordStatisticsAtDisplayedPosition()
         saveReaderPosition(savedPosition)
     }
@@ -903,7 +908,6 @@ fun ReaderWebView(
         stateHolder.enterFocusModeForReaderInteraction()
         startStatisticsForProgressChangeIfNeeded()
         stateHolder.recordDisplayedProgress(progress)
-        stateHolder.clearForwardHistoryAfterManualMovement()
         recordStatisticsAtDisplayedPosition()
     }
     fun acceptContinuousPosition(position: ReaderChapterPosition, restoreEpoch: Int, settled: Boolean) {
@@ -932,7 +936,10 @@ fun ReaderWebView(
             ReaderNavigationDirection.Backward -> ::goToPreviousChapter
         }
         currentWebView.navigatePage(direction, onLimit, ::displayPagedTurnProgress, ::saveDisplayedProgress,
-            onTurnAccepted = { beginParagraphPageTurn(direction) },
+            onTurnAccepted = {
+                stateHolder.clearForwardHistoryAfterManualMovement()
+                beginParagraphPageTurn(direction)
+            },
             onTurnCompleted = { updateParagraphPageCues(currentWebView) },
         )
         return true
@@ -1017,6 +1024,7 @@ fun ReaderWebView(
             is ReaderLookupPopupBridgeMessage.MineEntry -> {
                 val popup = popupById(message.popupId) ?: return
                 val messageId = message.messageId ?: return
+                val miningTarget = ankiViewModel.currentMiningTarget()
                 val needsSentence = ankiUiState.usesHandlebar(message.formatId, "{sentence-audio}")
                 val needsSasayaki = ankiUiState.usesHandlebar(message.formatId, "{sasayaki-audio}")
                 val linkedAudio = ttsAssociated
@@ -1058,7 +1066,7 @@ fun ReaderWebView(
                             sentenceAudioSuppressed = needsSentence && !linkedAudio && sentenceAudio == null,
                         )
                         ankiViewModel.minePreparedEntryWithResult(message.formatId, message.payloadJson, ankiContext,
-                            onWarning = { ankiSynchronizationWarning = it })
+                            onWarning = { ankiSynchronizationWarning = it }, expectedTarget = miningTarget)
                     } catch (error: CancellationException) { throw error }
                     catch (error: Exception) {
                         ankiOperationError = error
@@ -1096,8 +1104,9 @@ fun ReaderWebView(
                 )
             }
             is ReaderLookupPopupBridgeMessage.DuplicateCheck -> {
-                ankiViewModel.duplicateStatesAsync(message.valuesByHandlebar) { states ->
-                    replyReaderPopupMessage(message.popupId, message.messageId ?: return@duplicateStatesAsync, readerPopupBooleanMapJson(states))
+                val miningContext = popupById(message.popupId)?.state?.ankiContext ?: return
+                ankiViewModel.duplicateStatesAsync(message.valuesByHandlebar.withAnkiMiningContext(miningContext)) { states ->
+                    replyReaderPopupMessage(message.popupId, message.messageId ?: return@duplicateStatesAsync, readerPopupAnkiDuplicatesJson(states))
                 }
             }
             is ReaderLookupPopupBridgeMessage.ShowNotes -> {
@@ -1111,18 +1120,30 @@ fun ReaderWebView(
                 }
             }
             is ReaderLookupPopupBridgeMessage.LookupRedirect -> {
-                val popup = popupById(message.popupId) ?: return
+                val messageId = message.messageId ?: return
+                val popup = popupById(message.popupId)
+                if (popup?.resultKey != message.resultKey) {
+                    replyReaderPopupMessage(message.popupId, messageId, "null")
+                    return
+                }
                 val results = dictionaryRepository.lookup(
                     message.query,
                     popup.state.dictionarySettings.maxResults,
                     popup.state.dictionarySettings.scanLength,
                     popup.state.dictionarySettings.lookupOptions(),
                 )
-                if (results.isNotEmpty()) {
+                val first = results.firstOrNull()?.let(LookupPopupHtml::entryJsonString)
+                val resultKey = nextLookupPopupResultKey()
+                val response = readerPopupBridgeHolder.prepareLookupRedirect(message, results.size, first, resultKey) {
+                    if (popupById(popup.id)?.resultKey != popup.resultKey) return@prepareLookupRedirect
                     setLookupPopups(
                         stateHolder.lookupPopups.map { existing ->
                             if (existing.id == message.popupId) {
-                                existing.copy(state = existing.state.copy(results = results))
+                                existing.copy(
+                                    resultKey = resultKey,
+                                    redirectFirstEntryJson = first,
+                                    state = existing.state.copy(results = results),
+                                )
                             } else {
                                 existing
                             }
@@ -1136,8 +1157,9 @@ fun ReaderWebView(
                         )
                         )
                 }
-                replyReaderPopupMessage(message.popupId, message.messageId ?: return, results.size.toString())
+                replyReaderPopupMessage(message.popupId, messageId, response)
             }
+            is ReaderLookupPopupBridgeMessage.LookupRedirectCommitted -> readerPopupBridgeHolder.commitLookupRedirect(message)
             is ReaderLookupPopupBridgeMessage.KanjiRedirect -> {
                 val result = dictionaryRepository.lookupKanji(message.kanji)
                 replyReaderPopupMessage(
@@ -1147,6 +1169,7 @@ fun ReaderWebView(
                 )
             }
             is ReaderLookupPopupBridgeMessage.KanjiRedirectCommitted -> {
+                if (popupById(message.popupId)?.resultKey != message.resultKey) return
                 val current = readerPopupHistories[message.popupId] ?: ReaderPopupHistoryCounts()
                 readerPopupHistories = readerPopupHistories + (
                     message.popupId to current.copy(
@@ -1156,9 +1179,8 @@ fun ReaderWebView(
                 )
             }
             is ReaderLookupPopupBridgeMessage.GetEntry -> {
-                val entry = popupById(message.popupId)?.state?.results?.getOrNull(message.index)
-                val body = entry?.let(LookupPopupHtml::entryJsonString) ?: "null"
-                replyReaderPopupMessage(message.popupId, message.messageId ?: return, body)
+                val entryJson = popupById(message.popupId)?.takeIf { it.resultKey == message.resultKey }?.entryJson(message.index)
+                replyReaderPopupMessage(message.popupId, message.messageId ?: return, entryJson ?: "null")
             }
             is ReaderLookupPopupBridgeMessage.PopupScrolled -> {
                 val index = popupIndex(message.popupId).takeIf { it >= 0 } ?: return
@@ -1166,27 +1188,9 @@ fun ReaderWebView(
             }
             is ReaderLookupPopupBridgeMessage.ScrollState,
             is ReaderLookupPopupBridgeMessage.SourceHistoryRestored -> Unit
-            is ReaderLookupPopupBridgeMessage.NavigateBack -> {
-                val current = readerPopupHistories[message.popupId] ?: return
-                if (current.backCount > 0) {
-                    readerPopupHistories = readerPopupHistories + (
-                        message.popupId to current.copy(
-                            backCount = current.backCount - 1,
-                            forwardCount = current.forwardCount + 1,
-                        )
-                        )
-                }
-            }
-            is ReaderLookupPopupBridgeMessage.NavigateForward -> {
-                val current = readerPopupHistories[message.popupId] ?: return
-                if (current.forwardCount > 0) {
-                    readerPopupHistories = readerPopupHistories + (
-                        message.popupId to current.copy(
-                            backCount = current.backCount + 1,
-                            forwardCount = current.forwardCount - 1,
-                        )
-                        )
-                }
+            is ReaderLookupPopupBridgeMessage.HistoryNavigated -> {
+                if (popupById(message.popupId)?.resultKey != message.resultKey) return
+                readerPopupHistories = readerPopupHistories + (message.popupId to message.counts)
             }
             is ReaderLookupPopupBridgeMessage.ContentReady -> Unit
             is ReaderLookupPopupBridgeMessage.TtsReplaySentence,
@@ -1302,6 +1306,7 @@ fun ReaderWebView(
         fontLibraryState.revision, contentLanguageProfile, profileState.effectiveProfileId) { mutableStateOf(ReaderPageCounts()) }
     var pageLocation by remember(book, stateHolder.webViewRestoreEpoch) { mutableStateOf<Pair<Int, Int>?>(null) }
     val pageIndex = pageCounts.index.takeIf { effectiveSettings.usesPageCounts }
+    val scrubIndex = remember(book) { ReaderScrubIndex(book) }
     val chromeState = remember(
         book,
         readerPosition.displayedPosition,
@@ -1483,7 +1488,7 @@ fun ReaderWebView(
                 object : WebView.VisualStateCallback() {
                     override fun onComplete(requestId: Long) {
                         restoredWebView.post {
-                            if (show()) {
+                            show {
                                 if (pendingSasayakiRestoreCue?.cue?.id == pending.cue.id) {
                                     commitSasayakiRestoreLanding(progress)
                                     pendingSasayakiRestoreCue = null
@@ -1500,16 +1505,32 @@ fun ReaderWebView(
         restoredWebView: WebView,
         pendingTargetMedia: PendingReaderPlaybackTargetRestore,
     ): ReaderRestoreBeforeVisibleAction = restore@{ show, completeAfterVisible ->
+        val documentToken = restoredWebView.tag
+        val restoreEpoch = stateHolder.webViewRestoreEpoch
+        fun finishTargetAfterVisible(
+            result: ReaderPlaybackTargetRestoreResult,
+            onAccepted: () -> Unit = {},
+        ) {
+            if (pendingTargetMedia.canPresent()) {
+                onAccepted()
+                completePendingReaderPlaybackTargetRestore(pendingTargetMedia, result)
+            } else {
+                completePendingReaderPlaybackTargetRestore(pendingTargetMedia, ReaderPlaybackTargetRestoreResult(false))
+            }
+            completeAfterVisible()
+        }
         fun abandonIfObsolete(): Boolean {
             if (pendingTargetMedia.canPresent()) return false
             completePendingReaderPlaybackTargetRestore(pendingTargetMedia, ReaderPlaybackTargetRestoreResult(false))
-            if (show()) completeAfterVisible()
+            show(completeAfterVisible)
             return true
         }
         if (abandonIfObsolete()) return@restore
         val inspect = if (pendingTargetMedia.inspectMedia)
             ReaderPaginationScripts.sasayakiMediaStopsBeforeCueInvocation(pendingTargetMedia.range) else "[]"
         restoredWebView.evaluateJavascript(inspect) { mediaStopsResult ->
+            if (restoredWebView !== webView || restoredWebView.tag != documentToken ||
+                stateHolder.webViewRestoreEpoch != restoreEpoch) return@evaluateJavascript
             if (abandonIfObsolete()) return@evaluateJavascript
             val stops = decodeSasayakiMediaStops(mediaStopsResult)
             if (stops.isEmpty()) {
@@ -1526,15 +1547,10 @@ fun ReaderWebView(
                             override fun onComplete(requestId: Long) {
                                 restoredWebView.post {
                                     if (abandonIfObsolete()) return@post
-                                    if (show()) {
-                                        commitSasayakiRestoreLanding(progress)
-                                        completePendingReaderPlaybackTargetRestore(
-                                            pending = pendingTargetMedia,
-                                            result = ReaderPlaybackTargetRestoreResult(
-                                                restoredCue = true,
-                                            ),
-                                        )
-                                        completeAfterVisible()
+                                    show {
+                                        finishTargetAfterVisible(ReaderPlaybackTargetRestoreResult(restoredCue = true)) {
+                                            commitSasayakiRestoreLanding(progress)
+                                        }
                                     }
                                 }
                             }
@@ -1558,17 +1574,15 @@ fun ReaderWebView(
                             override fun onComplete(requestId: Long) {
                                 restoredWebView.post {
                                     if (abandonIfObsolete()) return@post
-                                    if (show()) {
-                                        completePendingReaderPlaybackTargetRestore(
-                                            pending = pendingTargetMedia,
-                                            result = ReaderPlaybackTargetRestoreResult(
+                                    show {
+                                        finishTargetAfterVisible(
+                                            ReaderPlaybackTargetRestoreResult(
                                                 restoredCue = false,
                                                 firstStopWasShown = true,
                                                 firstStopProgress = progress,
                                                 remainingStops = stops.drop(1),
                                             ),
                                         )
-                                        completeAfterVisible()
                                     }
                                 }
                             }
@@ -2058,31 +2072,13 @@ fun ReaderWebView(
         }
     }
     val isFullscreenImageVisible = fullscreenImage != null
-    LaunchedEffect(context, view, focusMode, isFullscreenImageVisible) {
-        val activity = context.findActivity()
-        val controller = activity?.window?.let { window ->
-            WindowCompat.getInsetsController(window, view)
-        } ?: return@LaunchedEffect
-        val visibility = readerSystemBarVisibility(focusMode, isFullscreenImageVisible)
-        if (visibility.showStatusBar) {
-            controller.show(WindowInsetsCompat.Type.statusBars())
-        } else {
-            controller.hide(WindowInsetsCompat.Type.statusBars())
-        }
-        if (visibility.showNavigationBar) {
-            controller.show(WindowInsetsCompat.Type.navigationBars())
-        } else {
-            controller.hide(WindowInsetsCompat.Type.navigationBars())
-        }
-    }
 
     val topChromeMetrics = readerTopChromeMetrics(effectiveSettings.topSafeAreaDp)
     val bottomChromeMetrics = readerBottomChromeMetrics(effectiveSettings.bottomSafeAreaDp)
-    val currentStatusBarPadding = rememberCurrentStatusBarPadding()
     val stableStatusBarPadding = rememberStableStatusBarPadding()
+    val topCutoutPadding = readerTopCutoutPadding()
+    val safeTopProgressPadding = readerTopSafeProgressPadding(topChromeMetrics, stableStatusBarPadding, topCutoutPadding)
     val stableNavigationBarPadding = rememberStableNavigationBarPadding()
-    val currentStatusBarPaddingDp = currentStatusBarPadding.value.roundToInt().coerceAtLeast(0)
-    val stableStatusBarPaddingDp = stableStatusBarPadding.value.roundToInt().coerceAtLeast(0)
     val sasayakiBottomPlaybackControls = readerSasayakiBottomPlaybackControls(
         settings = sasayakiSettings,
         hasAudio = sasayakiPlayer?.hasAudio == true,
@@ -2132,42 +2128,85 @@ fun ReaderWebView(
     val reserveSasayakiTopToggle = remember(bookRoot, sasayakiSettings) {
         readerShouldReserveSasayakiTopToggle(bookRoot, sasayakiSettings)
     }
+    val topProgressContentInset =
+        if (readerTopSafeProgressText(chromeState, effectiveSettings, false, progressDisplay).isNotBlank()) {
+            readerTopProgressContentInsetDp(safeTopProgressPadding)
+        } else 0
     val contentChromeInsets = readerContentChromeInsets(
         state = chromeState,
         settings = effectiveSettings,
         showSasayakiToggle = reserveSasayakiTopToggle || topPlaybackControl != null,
         showStatisticsToggle = effectiveSettings.showStatisticsToggle,
         focusMode = focusMode,
-        topSystemInsetDp = stableStatusBarPadding.value.roundToInt().coerceAtLeast(0),
+        minimumTopDp = topProgressContentInset,
     )
-    val topInfoPadding = readerTopInfoOverlayPaddingDp(
-        topSystemInsetDp = currentStatusBarPaddingDp,
-        focusMode = focusMode,
+    val ordinaryTopPadding = readerTopInfoOverlayPaddingDp(
+        topSystemInsetDp = maxOf(stableStatusBarPadding, topCutoutPadding).value.roundToInt(),
+        focusMode = false,
         settings = effectiveSettings,
     ).dp
-    val chromeLayout = readerChromeLayout(
-        chromeState,
-        effectiveSettings,
-        progressDisplay = progressDisplay,
-        showSasayakiToggle = reserveSasayakiTopToggle || topPlaybackControl != null,
-        showStatisticsToggle = effectiveSettings.showStatisticsToggle,
-        focusMode = focusMode,
+    val chromeLayout = readerChromeLayout(chromeState, effectiveSettings, progressDisplay)
+    val hasScrubber = effectiveSettings.showProgressScrubber && scrubIndex.totalCharacters > 0 && !isFullscreenImageVisible
+    var scrubbing by remember(scrubIndex, stateHolder.webViewRestoreEpoch, hasScrubber) { mutableStateOf(false) }
+    val topProgress = if (readerShowsProgressInTopInfo(effectiveSettings)) {
+        chromeState.progressText(effectiveSettings, progressDisplay)
+    } else ""
+    val canWrapTopProgress = topProgress.isNotBlank() && !effectiveSettings.alwaysShowProgress
+    val density = LocalDensity.current
+    var measuredTopHeightPx by remember(
+        ordinaryTopPadding, canWrapTopProgress, effectiveSettings.showTitle,
+        stateHolder.webViewViewportSize.width, density,
+    ) { mutableIntStateOf(0) }
+    val topInfoHeight = readerTopChromeInfoHeight(
+        showTitle = effectiveSettings.showTitle,
+        showProgress = topProgress.isNotBlank(),
     )
+    val canBlurChrome = !isFullscreenImageVisible && !effectiveSettings.eInkMode
+    val topBackdropDepth = if (canBlurChrome && topInfoHeight > 0.dp) {
+        val estimatedHeight = ordinaryTopPadding + topInfoHeight
+        val height = if (canWrapTopProgress) {
+            maxOf(estimatedHeight, with(density) { measuredTopHeightPx.toDp() })
+        } else estimatedHeight
+        (height - contentChromeInsets.topDp.dp).value.roundToInt().coerceAtLeast(0)
+    } else 0
+    val bottomBackdropDepth = if (canBlurChrome) {
+        (8.dp + readerBottomChromeControlsHeight(chromeLayout, bottomChromeMetrics, hasScrubber, effectiveSettings.eInkMode) +
+            bottomChromeMetrics.bottomPaddingDp.dp).value.roundToInt()
+    } else 0
+    val readerBackdrop = ReaderChromeBackdrop(topBackdropDepth, bottomBackdropDepth, canBlurChrome && !focusMode)
+    val backdropView = webView as? HoshiReaderWebView
+    // During restore the spinner is the backdrop; the document prepares its effects before reveal.
+    val awaitingBackdrop = readerBackdrop.visible && !stateHolder.isWebViewRestoring &&
+        backdropView?.chromeBackdropReady != true
+    val displayInFocusMode = focusMode || awaitingBackdrop
+    LaunchedEffect(context, view, displayInFocusMode, isFullscreenImageVisible) {
+        val activity = context.findActivity()
+        val controller = activity?.window?.let { window ->
+            WindowCompat.getInsetsController(window, view)
+        } ?: return@LaunchedEffect
+        val visibility = readerSystemBarVisibility(displayInFocusMode, isFullscreenImageVisible)
+        if (visibility.showStatusBar) {
+            controller.show(WindowInsetsCompat.Type.statusBars())
+        } else {
+            controller.hide(WindowInsetsCompat.Type.statusBars())
+        }
+        if (visibility.showNavigationBar) {
+            controller.show(WindowInsetsCompat.Type.navigationBars())
+        } else {
+            controller.hide(WindowInsetsCompat.Type.navigationBars())
+        }
+    }
+    val topInfoPadding = if (displayInFocusMode) 0.dp else ordinaryTopPadding
     val chromeVisibility = readerChromeVisibility(
-        focusMode = focusMode,
+        focusMode = displayInFocusMode,
         hasStatisticsToggle = effectiveSettings.showStatisticsToggle,
         hasSasayakiToggle = topPlaybackControl != null,
         hasBackJump = stateHolder.backTargetPosition != null,
         hasForwardJump = stateHolder.forwardTargetPosition != null,
     )
-    val topInfoVisibility = chromeVisibility.copy(
-        showTitleAndProgress = chromeVisibility.showTitleAndProgress &&
-            readerShouldShowTitleAndProgress(
-                focusMode = focusMode,
-                currentStatusBarInsetDp = currentStatusBarPaddingDp,
-                stableStatusBarInsetDp = stableStatusBarPaddingDp,
-            ),
-    )
+    SideEffect {
+        backdropView?.syncChromeBackdrop(readerBackdrop, restoring = stateHolder.isWebViewRestoring)
+    }
     val restoreLoadingPresentation = readerRestoreLoadingPresentation(stateHolder.isWebViewRestoring)
     Box(
         modifier = modifier
@@ -2244,6 +2283,9 @@ fun ReaderWebView(
                     val generation = stateHolder.webViewGeneration
                     val restoreEpoch = stateHolder.webViewRestoreEpoch
                     val restoreChapterIndex = readerPosition.loadPosition.index
+                    val isRestoreCurrent = {
+                        generation == stateHolder.webViewGeneration && restoreEpoch == stateHolder.webViewRestoreEpoch
+                    }
                     key(generation) {
                         ChapterWebView(
                             book = book,
@@ -2256,7 +2298,7 @@ fun ReaderWebView(
                                 }
                             },
                             onPageChanged = { page ->
-                                if (generation == stateHolder.webViewGeneration && restoreEpoch == stateHolder.webViewRestoreEpoch) {
+                                if (isRestoreCurrent()) {
                                     pageLocation = restoreChapterIndex to page
                                 }
                             },
@@ -2278,11 +2320,12 @@ fun ReaderWebView(
                                 }
                             },
                             isWebViewRestoring = stateHolder.isWebViewRestoring,
-                            webViewRestoreEpoch = stateHolder.webViewRestoreEpoch,
+                            webViewRestoreEpoch = restoreEpoch,
+                            isRestoreCurrent = isRestoreCurrent,
                             onRestoreStarted = stateHolder::markWebViewRestoring,
                             onBeforeDocumentLoad = { pageMeasurementScheduler.setReaderReady(false) },
                             onRestoreCompleted = {
-                                if (generation == stateHolder.webViewGeneration && restoreEpoch == stateHolder.webViewRestoreEpoch) {
+                                if (isRestoreCurrent()) {
                                     stateHolder.markWebViewRestored()
                                     if (applyingBookmark) {
                                         applyingBookmark = false
@@ -2341,6 +2384,11 @@ fun ReaderWebView(
                             readerPopupFrames = readerLookupPopupPayloads,
                             fontManager = fontManager,
                             documentCache = if (effectiveSettings.viewMode == ReaderViewMode.Continuous) appContainer.readerBookDocumentCache else null,
+                            chromeBackdrop = {
+                                readerBackdrop.copy(
+                                    visible = !effectiveSettings.eInkMode && fullscreenImage == null && !stateHolder.focusMode,
+                                )
+                            },
                             systemDark = systemDarkTheme,
                             onBeforeRestoreVisible = { restoredWebView ->
                                 sasayakiRestoreBeforeVisibleAction(
@@ -2390,26 +2438,32 @@ fun ReaderWebView(
             },
             onSasayakiToggle = topPlaybackControl?.onToggle,
             sasayakiPlaying = topPlaybackControl?.isPlaying == true,
-            visibility = topInfoVisibility,
+            visibility = chromeVisibility,
             metrics = topChromeMetrics,
+            safeProgressOffset = safeTopProgressPadding - topInfoPadding,
             modifier = Modifier
                 .align(Alignment.TopCenter)
+                .then(
+                    if (canWrapTopProgress && chromeVisibility.showTitleAndProgress) {
+                        Modifier.onSizeChanged { measuredTopHeightPx = it.height }
+                    } else Modifier,
+                )
                 .padding(top = topInfoPadding)
                 .padding(horizontal = 15.dp),
         )
         ReaderFocusModeToggleArea(
             metrics = bottomChromeMetrics,
-            focusMode = focusMode,
+            focusMode = displayInFocusMode,
             onToggleFocusMode = ::handleReaderTapOutside,
             modifier = Modifier.align(Alignment.BottomCenter),
         )
-        ReaderBottomSafeProgress(
+        if (!scrubbing) ReaderBottomSafeProgress(
+            focusMode = focusMode,
             state = chromeState,
             settings = effectiveSettings,
             progressDisplay = progressDisplay,
             colors = readerChromeColors(effectiveSettings, systemDarkTheme),
             metrics = bottomChromeMetrics,
-            focusMode = focusMode,
             sasayakiPlaybackControls = if (hasStartedTtsSession) sasayakiBottomPlaybackControls.copy(visible = sasayakiSettings.showReaderBottomPlaybackControls) else sasayakiBottomPlaybackControls,
             sasayakiPlaying = if (ttsAvailable) ttsState.playing else sasayakiPlayer?.isPlaying == true,
             onTapSafeArea = ::handleReaderTapOutside,
@@ -2419,7 +2473,10 @@ fun ReaderWebView(
             onRestartSentence = { if (ttsAvailable) ttsViewModel.playback.restartCurrentSentence() else sasayakiPlayer?.restartCurrentCue() },
             modifier = Modifier.align(Alignment.BottomCenter),
         )
-        if (chromeVisibility.showBottomChrome) ReaderBottomChrome(
+        val scrubOrigin = readerPosition.displayedPosition
+        val scrubRestoreEpoch = stateHolder.webViewRestoreEpoch
+        ReaderBottomChrome(
+            visible = chromeVisibility.showBottomChrome,
             state = chromeState,
             settings = effectiveSettings,
             layout = chromeLayout,
@@ -2448,11 +2505,38 @@ fun ReaderWebView(
             },
             metrics = bottomChromeMetrics,
             modifier = Modifier.align(Alignment.BottomCenter),
+            scrubber = if (hasScrubber) {
+                { inputEnabled, bottomInfo ->
+                    ReaderScrubber(
+                        index = scrubIndex,
+                        origin = scrubOrigin,
+                        originCharacter = chromeState.currentCharacter,
+                        restoreEpoch = scrubRestoreEpoch,
+                        settings = effectiveSettings,
+                        progressDisplay = progressDisplay,
+                        pageCounts = pageCounts,
+                        colors = readerChromeColors(effectiveSettings, systemDarkTheme),
+                        enabled = inputEnabled && stateHolder.canAcceptReaderNavigationInput() && !bookDeleted && !applyingBookmark,
+                        onInput = pageMeasurementScheduler::onForegroundActivity,
+                        bottomInfo = bottomInfo,
+                        onExpandedChange = { scrubbing = it },
+                        onJump = { target ->
+                            if (!stateHolder.showReaderMenu && stateHolder.canAcceptReaderNavigationInput() && !stateHolder.focusMode &&
+                                !bookDeleted && !applyingBookmark && scrubRestoreEpoch == stateHolder.webViewRestoreEpoch &&
+                                scrubOrigin == stateHolder.readerPosition.displayedPosition && target != scrubOrigin
+                            ) {
+                                closeLookupPopupsAndSelection()
+                                jumpToPositionWithHistory(target)
+                            }
+                        },
+                    )
+                }
+            } else null,
+            scrubbing = scrubbing,
         )
         if (showAppearance) {
             ReaderAppearanceSheet(
                 settings = readerSettings,
-                profileName = profileState.effectiveProfile.name,
                 progressDisplay = progressDisplay,
                 onSettingsChange = onReaderSettingsChange,
                 sasayakiSettings = sasayakiSettingsState,
@@ -2468,6 +2552,7 @@ fun ReaderWebView(
         if (showGoTo) {
             ReaderGoToSheet(
                 book = book,
+                contentLanguageProfile = contentLanguageProfile,
                 pageIndex = pageIndex,
                 currentPosition = readerPosition.displayedPosition,
                 progressDisplay = progressDisplay,

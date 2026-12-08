@@ -388,6 +388,8 @@
     <string name="reader_jump_back">Return to previous jump position</string>
     <string name="reader_jump_forward">Return to later jump position</string>
     <string name="reader_menu">Reader Menu</string>
+    <string name="reader_contents_book_progress">Book · %1$s</string>
+    <string name="reader_contents_chapter_progress">Chapter · %1$s</string>
     <string name="reader_go_to">Contents</string>
     <string name="reader_search" comment="Reader Contents panel tab label, distinct from dictionary search placeholder.">Search</string>
     <string name="reader_search_in_book">Search in this book</string>
@@ -420,9 +422,9 @@
     <string name="reader_highlight_action">Highlight</string>
     <string name="reader_statistics_session">Session</string>
     <string name="reader_statistics_today" comment="Reader statistics section title, intentionally matching dashboard today label.">Today</string>
-    <string name="reader_statistics_all_time" comment="Reader lifetime summary tab, independent of the dashboard period caption.">All Time</string>
-    <string name="reader_statistics_time_to_finish_book">Time to finish Book:</string>
-    <string name="reader_statistics_time_to_finish_chapter">Time to finish Chapter:</string>
+    <string name="reader_statistics_all_time" comment="Reader lifetime summary heading, independent of the dashboard period caption.">All Time</string>
+    <string name="reader_statistics_time_to_finish_book">Book time left</string>
+    <string name="reader_statistics_time_to_finish_chapter">Chapter time left</string>
     <string name="reader_statistics_characters_read">Characters Read:</string>
     <string name="reader_statistics_words_read">Words Read:</string>
     <string name="reader_statistics_reading_speed">Reading Speed:</string>
@@ -505,6 +507,7 @@
     <string name="reader_appearance_show_percentage">Show Percentage</string>
     <string name="reader_appearance_always_show_progress">Always Show Progress</string>
     <string name="reader_appearance_show_back_button">Show Back Button</string>
+    <string name="reader_appearance_show_progress_scrubber">Show Draggable Progress Bar</string>
     <string name="reader_appearance_progress_position">Progress Position</string>
     <string name="reader_appearance_progress_top">Top</string>
     <string name="reader_appearance_progress_bottom">Bottom</string>
@@ -605,6 +608,8 @@
     <string name="audio_name">Name</string>
     <string name="audio_url">URL</string>
     <string name="audio_yomitan_json_supported">Yomitan JSON audio sources are supported</string>
+    <string name="audio_source_duplicate_url">A source already uses this URL.</string>
+    <string name="audio_source_add_failed">Could not add the audio source.</string>
     <string name="audio_auto_play_on_lookup">Auto-play on Lookup</string>
     <string name="audio_background_audio">Background Audio</string>
     <string name="audio_playback_interrupt">Interrupt</string>
@@ -672,6 +677,15 @@
     <string name="anki_duplicate_scope_collection">Collection</string>
     <string name="anki_duplicate_scope_deck" comment="Duplicate scope label, intentionally matching Anki deck selector label.">Deck</string>
     <string name="anki_duplicate_scope_deck_root">Deck Root</string>
+    <string name="anki_connect_title">AnkiConnect</string>
+    <string name="anki_queue_waiting">Waiting to Send</string>
+    <string name="anki_queue_title">Queued Cards</string>
+    <string name="anki_queue_empty">No Queued Cards</string>
+    <string name="anki_queue_send_now">Send Now</string>
+    <string name="anki_queue_remove">Remove Card</string>
+    <string name="anki_queue_remove_title">Remove “%1$s” from the queue?</string>
+    <string name="anki_queue_paused">Waiting for the original AnkiConnect address.</string>
+    <string name="anki_queue_unconfirmed">AnkiConnect did not confirm whether the card was added. Hoshi will retry.</string>
     <string name="anki_connect_address">Address</string>
     <string name="anki_connect_url">AnkiConnect URL</string>
     <string name="anki_connect_api_key">API Key (optional)</string>
@@ -685,9 +699,7 @@
     <string name="anki_connect_connected" comment="AnkiConnect connection state, intentionally matching sync connection state.">Connected</string>
     <string name="anki_connect_not_connected" comment="AnkiConnect connection state, intentionally matching sync connection state.">Not connected</string>
     <string name="anki_connect_connecting">Connecting</string>
-    <string name="anki_connect_check_all_models">Check All Models</string>
     <string name="anki_connect_force_sync">Force Sync on adding card</string>
-    <string name="anki_connect_duplicate_scope">Duplicate Scope</string>
     <string name="anki_fetch_configure_failed">Unable to configure Anki.</string>
     <string name="anki_fetch_api_unavailable">%1$s is unavailable. Install %1$s, then try again.</string>
     <string name="anki_fetch_permission_denied">%1$s database access was denied. Grant the permission to fetch decks and note types.</string>
@@ -759,8 +771,8 @@
     <string name="sasayaki_replay_cue">Replay Sasayaki Cue</string>
     <string name="sasayaki_play_from_cue">Play From Sasayaki Cue</string>
     <string name="sasayaki_import_audiobook_failed">Unable to import audiobook.</string>
-    <string name="sasayaki_previous_cue">Previous Cue</string>
-    <string name="sasayaki_next_cue">Next Cue</string>
+    <string name="sasayaki_previous_cue" comment="Move between audiobook subtitle cues.">Previous Cue</string>
+    <string name="sasayaki_next_cue" comment="Move between audiobook subtitle cues.">Next Cue</string>
     <string name="sasayaki_copy_audiobook_to_storage">Copy Audiobook to App Storage</string>
     <string name="sasayaki_copy_audiobook_to_storage_help">Keep a private copy instead of linking to the selected external media file</string>
     <string name="sasayaki_delay">Delay</string>
@@ -784,7 +796,7 @@
     <string name="sasayaki_dark_theme">Dark Theme</string>
     <string name="sasayaki_auto_scroll">Auto-Scroll</string>
     <string name="sasayaki_image_hold">Image Hold</string>
-    <string name="sasayaki_image_hold_help">Pause on illustrated pages during Sasayaki auto-scroll. Set to 0s to skip image holds.</string>
+    <string name="sasayaki_image_hold_help">Pause on illustrated pages during auto-scroll. Set to 0s to skip image holds.</string>
     <string name="sasayaki_image_hold_off" comment="Sasayaki image hold slider value for zero seconds; intentionally matches other off labels.">Off</string>
     <string name="sasayaki_seconds_decimal_format">%1$.1fs</string>
     <string name="sasayaki_auto_pause_on_lookup">Auto-Pause on Lookup</string>
@@ -909,6 +921,7 @@
     <string name="display_settings_load_failed">Could not load display and reading settings. Please try again.</string>
     <string name="display_settings_save_failed">Could not save the settings. Your previous settings have been kept.</string>
     <string name="display_settings_auto_switch">Automatically Switch with System</string>
+    <string name="display_settings_paper_sample">Aa</string>
     <string name="display_settings_light_palette">Light Palette</string>
     <string name="display_settings_dark_palette">Dark Palette</string>
     <string name="display_settings_palette_dark_sepia">Dark Sepia</string>
@@ -1178,6 +1191,10 @@
     <string name="tts_playback_rate">Hoshi playback speed</string>
     <string name="tts_rate_value">%1$.2f×</string>
     <string name="tts_enabled">Enable TTS</string>
+    <string name="tts_previous_sentence" comment="Move between synthesized text sentences.">Previous sentence</string>
+    <string name="tts_next_sentence" comment="Move between synthesized text sentences.">Next sentence</string>
+    <string name="tts_play">Play TTS</string>
+    <string name="tts_pause">Pause TTS</string>
     <string name="tts_title">TTS</string>
     <string name="tts_dictionary">Text replacements</string>
     <string name="tts_add_word">Add replacement</string>
@@ -1351,6 +1368,7 @@
     <string name="update_installer_blocked">Android blocked the package installer. Allow Hoshi Reader to install unknown apps, then tap Install again.</string>
     <string name="diagnostics_load_failed">Unable to load diagnostics.</string>
     <string name="diagnostics_share_failed">Unable to share diagnostics.</string>
+    <string name="reader_image_load_failed">Unable to display image.</string>
     <string name="reader_image_share_failed">Unable to share image.</string>
     <string name="reader_image_copy_failed">Unable to copy image.</string>
     <string name="bookshelf_update_failed">Could not update the bookshelf.</string>

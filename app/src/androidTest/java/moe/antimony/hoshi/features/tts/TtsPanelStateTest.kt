@@ -3,11 +3,9 @@ package moe.antimony.hoshi.features.tts
 import android.content.Context
 import android.view.KeyEvent
 import androidx.compose.ui.Modifier
-import androidx.navigation3.runtime.NavEntry
-import androidx.navigation3.runtime.rememberNavBackStack
-import androidx.navigation3.ui.NavDisplay
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.junit4.StateRestorationTester
-import moe.antimony.hoshi.navigation.AppRoute
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.datastore.core.DataStore
@@ -115,22 +113,7 @@ class TtsPanelStateTest {
         restoration.setContent { HoshiReaderTheme(darkTheme = false, dynamicColor = false) {
             if (panelVisible.value) {
                 if (home) {
-                    val stack = rememberNavBackStack(AppRoute.TtsSettingsRoute)
-                    NavDisplay(backStack = stack, onBack = { if (stack.size > 1) stack.removeLastOrNull() },
-                        entryProvider = { route -> NavEntry(route) {
-                            when (route) {
-                                AppRoute.TtsSettingsRoute -> TtsSettingsView({}, { section -> stack.add(when (section) {
-                                    TtsSettingsSection.Voice -> AppRoute.TtsVoiceSettingsRoute
-                                    TtsSettingsSection.Replacements -> AppRoute.TtsReplacementsSettingsRoute
-                                    TtsSettingsSection.Reading -> AppRoute.TtsReadingSettingsRoute
-                                }) }, viewModel = model)
-                                else -> TtsSettingsSectionView(when (route) {
-                                    AppRoute.TtsVoiceSettingsRoute -> TtsSettingsSection.Voice
-                                    AppRoute.TtsReplacementsSettingsRoute -> TtsSettingsSection.Replacements
-                                    else -> TtsSettingsSection.Reading
-                                }, { if (stack.size > 1) stack.removeLastOrNull() }, model)
-                            }
-                        } })
+                    TtsSettingsView(onClose = {}, viewModel = model)
                 } else if (editor) TtsWordEditor(model, TtsWord("fixture", "猫", "ねこ"), null, null, { panelVisible.value = false })
                 else TtsPanel(model, null, if (reader) ({ model.playback.play() }) else null, Modifier)
             }
@@ -147,58 +130,85 @@ class TtsPanelStateTest {
 
     @After fun dispose() { compose.runOnUiThread { models.clear(); scope.cancel() } }
 
-    @Test fun settingsHomeOnlyShowsSwitchUntilEnabledAndNeverDiscoversVoices() {
+    private fun globalTtsSwitch() = compose.onNode(hasText(context.getString(R.string.tts_enabled)) and isToggleable())
+
+    private fun ttsTab(label: Int) = compose.onNode(
+        hasText(context.getString(label)) and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab),
+    )
+
+    @Test fun settingsGlobalSwitchControlsTabsAndVoiceDiscovery() {
         panel(home = true, enabled = false, online = true)
-        compose.onNodeWithText(context.getString(R.string.tts_enabled)).assertIsDisplayed()
-        compose.onNodeWithText(context.getString(R.string.tts_tab_voice)).assertDoesNotExist()
-        compose.onNodeWithText(context.getString(R.string.tts_tab_dictionary)).assertDoesNotExist()
-        compose.onNode(isToggleable()).performClick()
-        compose.onNodeWithText(context.getString(R.string.tts_tab_voice)).assertIsDisplayed()
-        compose.onNodeWithText(context.getString(R.string.tts_tab_dictionary)).assertIsDisplayed()
-        compose.onNodeWithText(context.getString(R.string.settings_title)).assertIsDisplayed()
+        val globalSwitch = globalTtsSwitch()
+        val voice = ttsTab(R.string.tts_tab_voice)
+        val replacements = ttsTab(R.string.tts_tab_dictionary)
+        val reading = ttsTab(R.string.settings_title)
+        globalSwitch.assertIsOff()
+        voice.assertDoesNotExist()
+        replacements.assertDoesNotExist()
         Assert.assertEquals(0, onlineRequests)
-        compose.onNode(isToggleable()).performClick()
-        compose.onNodeWithText(context.getString(R.string.tts_tab_dictionary)).assertDoesNotExist()
-        Assert.assertEquals(0, onlineRequests)
+
+        globalSwitch.performClick().assertIsOn()
+        voice.assertIsSelected()
+        replacements.assertIsDisplayed()
+        compose.waitUntil(5_000) { model.catalog.value?.voices?.isNotEmpty() == true }
+        Assert.assertEquals(1, onlineRequests)
+
+        reading.performClick().assertIsSelected()
+        globalSwitch.performClick().assertIsOff()
+        reading.assertDoesNotExist()
+        globalSwitch.performClick().assertIsOn()
+        reading.assertIsSelected()
+        Assert.assertEquals(1, onlineRequests)
     }
 
-    @Test fun settingsEntriesNavigateAndRestoreWithoutTabsOrGlobalSwitchInChildren() {
+    @Test fun settingsTabsKeepGlobalSwitchAndRestoreTheSelectedPage() {
         panel(home = true)
-        compose.onNodeWithText(context.getString(R.string.tts_tab_dictionary)).performClick()
+        val globalSwitch = globalTtsSwitch()
+        val voice = ttsTab(R.string.tts_tab_voice)
+        val replacements = ttsTab(R.string.tts_tab_dictionary)
+        val reading = ttsTab(R.string.settings_title)
+        voice.assertIsSelected()
+        Assert.assertTrue(globalSwitch.getUnclippedBoundsInRoot().bottom <= voice.getUnclippedBoundsInRoot().top)
+
+        replacements.performClick().assertIsSelected()
         compose.onNodeWithText(context.getString(R.string.tts_add_word)).assertIsDisplayed()
-        compose.onNodeWithText(context.getString(R.string.tts_tab_voice)).assertDoesNotExist()
-        compose.onNodeWithText(context.getString(R.string.tts_enabled)).assertDoesNotExist()
+        globalSwitch.assertIsOn()
         restoration.emulateSavedInstanceStateRestore()
+        replacements.assertIsSelected()
         compose.onNodeWithText(context.getString(R.string.tts_add_word)).assertIsDisplayed()
-        androidx.test.espresso.Espresso.pressBack()
-        compose.onNodeWithText(context.getString(R.string.tts_enabled)).assertIsDisplayed()
-        compose.onNodeWithText(context.getString(R.string.settings_title)).performClick()
+
+        compose.onRoot().performTouchInput { swipeLeft() }
+        reading.assertIsSelected()
         compose.onNodeWithText(context.getString(R.string.tts_use_ruby)).assertIsDisplayed()
-        compose.onNodeWithText(context.getString(R.string.tts_tab_dictionary)).assertDoesNotExist()
-        androidx.test.espresso.Espresso.pressBack()
-        compose.onNodeWithText(context.getString(R.string.tts_tab_voice)).performClick()
-        compose.onNodeWithText(context.getString(R.string.tts_tab_dictionary)).assertDoesNotExist()
-        compose.onNodeWithText(context.getString(R.string.tts_enabled)).assertDoesNotExist()
+        globalSwitch.assertIsOn()
+    }
+
+    @Test fun populatedReplacementListKeepsLabeledAddAction() {
+        panel(home = true)
+        runBlocking {
+            Assert.assertNull(TtsRepository(speech).save(TtsWord("fixture", "猫", "ねこ")))
+        }
+        compose.onNodeWithText(context.getString(R.string.tts_tab_dictionary)).performClick()
+        compose.onNodeWithText("猫").assertIsDisplayed()
+        compose.onNodeWithText(context.getString(R.string.tts_add_word)).performClick()
+        compose.onNodeWithText(context.getString(R.string.tts_replacement_title)).assertIsDisplayed()
     }
 
     @Test fun delayedSettingsHomeDoesNotShowDefaultSwitch() {
         val gate = CompletableDeferred<Unit>()
         panel(home = true, storageGate = gate)
-        compose.onNodeWithText(context.getString(R.string.tts_enabled)).assertDoesNotExist()
+        globalTtsSwitch().assertDoesNotExist()
         compose.runOnIdle { gate.complete(Unit) }
-        compose.onNodeWithText(context.getString(R.string.tts_enabled)).assertIsDisplayed()
-        compose.onNode(isToggleable()).assertIsOn()
+        globalTtsSwitch().assertIsDisplayed().assertIsOn()
     }
 
     @Test fun settingsHomeShowsWriteFailureAndKeepsSavedSwitchUntilRetrySucceeds() {
         panel(home = true, enabled = false)
         compose.runOnIdle { speech.failWrites = true }
-        compose.onNode(isToggleable()).performClick()
-        compose.onNode(isToggleable()).assertIsOff()
+        globalTtsSwitch().performClick().assertIsOff()
         compose.onNodeWithText("Fixture write failure", substring = true).assertIsDisplayed()
         compose.runOnIdle { speech.failWrites = false }
-        compose.onNode(isToggleable()).performClick()
-        compose.onNode(isToggleable()).assertIsOn()
+        globalTtsSwitch().performClick().assertIsOn()
         compose.onNodeWithText("Fixture write failure", substring = true).assertDoesNotExist()
     }
 
@@ -474,18 +484,9 @@ class TtsPanelStateTest {
             controller.pause()
             Assert.assertEquals(ReaderHardwareKeyAction.TtsSentenceNavigation(ReaderNavigationDirection.Forward), key().action)
         }
-        // The four unlabeled icon buttons above the tab row are replay/previous/play/next.
-        fun controls() = compose.onAllNodes(hasClickAction() and SemanticsMatcher.expectValue(
-            androidx.compose.ui.semantics.SemanticsProperties.Role,
-            androidx.compose.ui.semantics.Role.Button)).fetchSemanticsNodes().filter {
-            it.boundsInRoot.bottom < compose.onNodeWithText(context.getString(R.string.tts_tab_dictionary)).fetchSemanticsNode().boundsInRoot.top
-        }.sortedBy { it.boundsInRoot.left }
-        Assert.assertEquals(4, controls().size)
-        val nextId = controls().last().id
-        compose.onNode(SemanticsMatcher("next sentence control") { it.id == nextId }).performClick()
+        compose.onNodeWithContentDescription(context.getString(R.string.tts_next_sentence)).performClick()
         compose.runOnIdle { Assert.assertEquals(1, controller.state.value.index); Assert.assertFalse(controller.state.value.playing); Assert.assertEquals(1, playCount) }
-        val previousId = controls()[1].id
-        compose.onNode(SemanticsMatcher("previous sentence control") { it.id == previousId }).performClick()
+        compose.onNodeWithContentDescription(context.getString(R.string.tts_previous_sentence)).performClick()
         compose.runOnIdle { Assert.assertEquals(0, controller.state.value.index); Assert.assertFalse(controller.state.value.playing); Assert.assertEquals(1, playCount) }
         compose.runOnIdle { controller.stop(); controller.load("tts-key-fixture", book, false); Assert.assertFalse(key().consumed) }
     }

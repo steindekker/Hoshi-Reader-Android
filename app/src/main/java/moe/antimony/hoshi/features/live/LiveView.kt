@@ -152,6 +152,7 @@ import moe.antimony.hoshi.features.reader.ReaderLookupPopupBridgeMessage
 import moe.antimony.hoshi.features.reader.ReaderLookupPopupFramePayload
 import moe.antimony.hoshi.features.reader.ReaderLookupPopupFrameRect
 import moe.antimony.hoshi.features.reader.ReaderLookupPopupIframeSync
+import moe.antimony.hoshi.features.dictionary.DictionarySearchRootContent
 import moe.antimony.hoshi.features.reader.ReaderLookupPopupResourceHandler
 import moe.antimony.hoshi.features.reader.ReaderLookupPopupViewport
 import moe.antimony.hoshi.features.reader.ReaderLookupPopupWebBridge
@@ -160,9 +161,9 @@ import moe.antimony.hoshi.features.reader.ReaderSelectionData
 import moe.antimony.hoshi.features.reader.ReaderSelectionRect
 import moe.antimony.hoshi.features.reader.ReaderSettings
 import moe.antimony.hoshi.features.reader.readerLookupPopupIframeUrl
-import moe.antimony.hoshi.features.reader.readerPopupBooleanMapJson
+import moe.antimony.hoshi.features.reader.readerPopupAnkiDuplicatesJson
 import moe.antimony.hoshi.features.reader.readerPopupMineReplyJson
-import moe.antimony.hoshi.ui.HoshiDropdownMenu as DropdownMenu
+import moe.antimony.hoshi.ui.HoshiVerticalMenu as DropdownMenu
 import moe.antimony.hoshi.ui.UiText
 import moe.antimony.hoshi.ui.asString
 import moe.antimony.hoshi.ui.resolve
@@ -200,7 +201,11 @@ internal fun liveIframePayloads(
         }
     }
     val root = dictionarySearchRootFramePayload(
-        results = lookup.results,
+        content = DictionarySearchRootContent(
+            results = lookup.results,
+            sourceText = cue.text,
+            sentenceOffset = lookup.sentenceOffset,
+        ),
         viewport = viewport,
         searchBarBottomDp = 0.0,
         darkMode = darkMode,
@@ -208,7 +213,6 @@ internal fun liveIframePayloads(
         iframeUrl = iframeUrl,
         clearSelectionSignal = lookup.clearSelectionSignal,
         rootHistory = ReaderPopupHistoryCounts(lookup.backCount, lookup.forwardCount),
-        sourceText = cue.text,
         sourceSentenceOffset = lookup.sentenceOffset,
         // A per-cue id makes the popup host render the new sentence even when it has no results yet.
     ).copy(id = rootPopupId)
@@ -473,7 +477,7 @@ internal fun LiveView(
             is ReaderLookupPopupBridgeMessage.DuplicateCheck -> {
                 val messageId = message.messageId ?: return
                 ankiViewModel.duplicateStatesAsync(message.valuesByHandlebar) { states ->
-                    replyIframeMessage(message.popupId, messageId, readerPopupBooleanMapJson(states))
+                    replyIframeMessage(message.popupId, messageId, readerPopupAnkiDuplicatesJson(states))
                 }
             }
             is ReaderLookupPopupBridgeMessage.ShowNotes -> {
@@ -531,23 +535,15 @@ internal fun LiveView(
                 val index = popupIndex(message.popupId).takeIf { it >= 0 } ?: return
                 setIframePopups(closeChildPopupsForScrolledParent(uiState.lookup.popups, index))
             }
-            is ReaderLookupPopupBridgeMessage.NavigateBack -> if (isRoot) {
-                viewModel.navigateRootBack()
+            is ReaderLookupPopupBridgeMessage.HistoryNavigated -> if (isRoot) {
+                viewModel.restoreRootPopupHistory(message.counts.backCount, message.counts.forwardCount)
             } else {
-                bumpChildHistory(message.popupId) {
-                    if (it.backCount > 0) it.copy(backCount = it.backCount - 1, forwardCount = it.forwardCount + 1) else null
-                }
-            }
-            is ReaderLookupPopupBridgeMessage.NavigateForward -> if (isRoot) {
-                viewModel.navigateRootForward()
-            } else {
-                bumpChildHistory(message.popupId) {
-                    if (it.forwardCount > 0) it.copy(backCount = it.backCount + 1, forwardCount = it.forwardCount - 1) else null
-                }
+                childHistories = childHistories + (message.popupId to message.counts)
             }
             is ReaderLookupPopupBridgeMessage.SourceHistoryRestored -> if (isRoot) {
                 viewModel.restoreRootSourceHistory(message.sentenceOffset)
             }
+            is ReaderLookupPopupBridgeMessage.LookupRedirectCommitted,
             is ReaderLookupPopupBridgeMessage.ContentReady,
             is ReaderLookupPopupBridgeMessage.ScrollState,
             is ReaderLookupPopupBridgeMessage.SasayakiReplayCue,

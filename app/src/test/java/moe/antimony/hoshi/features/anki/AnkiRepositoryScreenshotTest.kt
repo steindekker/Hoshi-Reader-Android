@@ -27,12 +27,14 @@ class AnkiRepositoryScreenshotTest {
     @Test
     fun animatedClipIsAttachedAsWebp() = runBlocking {
         val source = RecordingScreenshotSource(AnkiLiveMediaResult.Success(byteArrayOf(82, 73), "image/webp"))
-        repository(source).mineEntryWithResult(
+        val repo = repository(source)
+        repo.mineEntryWithResult(
             rawPayload = """{"expression":"読む"}""",
             context = AnkiMiningContext(sentence = "本を読む", screenshot = AnkiScreenshotRequest(cue(5), animated = true)),
             decks = emptyList(),
             noteTypes = emptyList(),
         )
+        repo.sendQueuedNotes()
         assertTrue(source.requests.single().animated)
         assertTrue(backend.lastMediaName.endsWith(".webp"))
         assertEquals("<img src=\"${backend.lastMediaName}\">", backend.lastFields["Picture"])
@@ -41,12 +43,14 @@ class AnkiRepositoryScreenshotTest {
     @Test
     fun attachesFetchedScreenshotForImageHandlebarAndCleansUpTempFile() = runBlocking {
         val source = RecordingScreenshotSource(AnkiLiveMediaResult.Success(byteArrayOf(9, 8, 7), "image/jpeg"))
-        val result = repository(source).mineEntryWithResult(
+        val repo = repository(source)
+        val result = repo.mineEntryWithResult(
             rawPayload = """{"expression":"読む"}""",
             context = AnkiMiningContext(sentence = "本を読む", screenshot = AnkiScreenshotRequest(cue(42))),
             decks = emptyList(),
             noteTypes = emptyList(),
         )
+        repo.sendQueuedNotes()
 
         assertTrue(result.added)
         assertTrue(result.warnings.isEmpty())
@@ -61,7 +65,8 @@ class AnkiRepositoryScreenshotTest {
     fun screenshotWinsOverCover() = runBlocking {
         val cover = Files.createTempFile("cover", ".png").also { Files.write(it, byteArrayOf(1)) }
         val source = RecordingScreenshotSource(AnkiLiveMediaResult.Success(byteArrayOf(5), "image/jpeg"))
-        repository(source).mineEntryWithResult(
+        val repo = repository(source)
+        repo.mineEntryWithResult(
             rawPayload = """{"expression":"読む"}""",
             context = AnkiMiningContext(
                 sentence = "本を読む",
@@ -71,6 +76,7 @@ class AnkiRepositoryScreenshotTest {
             decks = emptyList(),
             noteTypes = emptyList(),
         )
+        repo.sendQueuedNotes()
         assertTrue(backend.lastFields.getValue("Picture").contains("hoshi_screenshot_"))
     }
 
@@ -78,12 +84,14 @@ class AnkiRepositoryScreenshotTest {
     fun failedScreenshotStillAddsCardWithWarning() = runBlocking {
         val warning = UiText.Resource(R.string.live_picture_failed, UiText.Resource(R.string.live_media_reason_unreachable, "pc"))
         val source = RecordingScreenshotSource(AnkiLiveMediaResult.Failure(warning))
-        val result = repository(source).mineEntryWithResult(
+        val repo = repository(source)
+        val result = repo.mineEntryWithResult(
             rawPayload = """{"expression":"読む"}""",
             context = AnkiMiningContext(sentence = "本を読む", screenshot = AnkiScreenshotRequest(cue(3))),
             decks = emptyList(),
             noteTypes = emptyList(),
         )
+        repo.sendQueuedNotes()
         assertTrue(result.added)
         assertEquals(listOf(warning), result.warnings)
         assertEquals(mapOf("Expression" to "読む"), backend.lastFields)
@@ -112,7 +120,8 @@ class AnkiRepositoryScreenshotTest {
     fun usesFetchedPreviewWithoutContactingTheDeck() = runBlocking {
         val preview = Files.createTempFile("preview", ".jpg").also { Files.write(it, byteArrayOf(4, 4)) }
         val source = RecordingScreenshotSource(AnkiLiveMediaResult.Failure(UiText.Literal("unused")))
-        val result = repository(source).mineEntryWithResult(
+        val repo = repository(source)
+        val result = repo.mineEntryWithResult(
             rawPayload = """{"expression":"読む"}""",
             context = AnkiMiningContext(
                 sentence = "本を読む",
@@ -121,6 +130,7 @@ class AnkiRepositoryScreenshotTest {
             decks = emptyList(),
             noteTypes = emptyList(),
         )
+        repo.sendQueuedNotes()
         assertTrue(result.added)
         assertTrue(source.requests.isEmpty())
         assertEquals(listOf(4, 4), backend.lastMediaBytes.map { it.toInt() })
@@ -131,7 +141,8 @@ class AnkiRepositoryScreenshotTest {
     fun attachesLocalPhotoScreenshotWithoutLiveCue() = runBlocking {
         val crop = Files.createTempFile("ocr-crop", ".jpg").also { Files.write(it, byteArrayOf(7, 8, 9)) }
         val source = RecordingScreenshotSource(AnkiLiveMediaResult.Failure(UiText.Literal("unused")))
-        val result = repository(source).mineEntryWithResult(
+        val repo = repository(source)
+        val result = repo.mineEntryWithResult(
             rawPayload = """{"expression":"読む"}""",
             context = AnkiMiningContext(
                 sentence = "本を読む",
@@ -140,6 +151,7 @@ class AnkiRepositoryScreenshotTest {
             decks = emptyList(),
             noteTypes = emptyList(),
         )
+        repo.sendQueuedNotes()
         assertTrue(result.added)
         assertTrue(source.requests.isEmpty())
         assertEquals(listOf(7, 8, 9), backend.lastMediaBytes.map { it.toInt() })
@@ -177,12 +189,14 @@ class AnkiRepositoryScreenshotTest {
     fun attachesLiveSentenceAudioAndReportsItsFailure() = runBlocking {
         val source = RecordingScreenshotSource(AnkiLiveMediaResult.Success(byteArrayOf(73, 68, 51), "audio/mpeg"))
         val mappings = mapOf("Expression" to "{expression}", "Picture" to "{sentence-audio}")
-        val result = repository(source, mappings).mineEntryWithResult(
+        val repo = repository(source, mappings)
+        val result = repo.mineEntryWithResult(
             rawPayload = """{"expression":"読む"}""",
             context = AnkiMiningContext(sentence = "本を読む", sentenceAudio = cue(8)),
             decks = emptyList(),
             noteTypes = emptyList(),
         )
+        repo.sendQueuedNotes()
         assertTrue(result.added)
         assertEquals(listOf(8L), source.audioRequests.map { it.cueId })
         assertTrue(backend.lastMediaName.startsWith("hoshi_sentence_") && backend.lastMediaName.endsWith(".mp3"))
@@ -275,7 +289,9 @@ class AnkiRepositoryScreenshotTest {
         cardAddedEvents: AnkiCardAddedEvents = AnkiCardAddedEvents(),
     ): AnkiRepository = AnkiRepository(
         context = object : ContextWrapper(null) {
+            private val queueDir = Files.createTempDirectory("hoshi-anki-queue").toFile()
             override fun getCacheDir(): java.io.File = ankiCacheDir
+            override fun getNoBackupFilesDir(): java.io.File = queueDir
         },
         backend = backend,
         settingsRepository = object : AnkiSettingsRepository {
