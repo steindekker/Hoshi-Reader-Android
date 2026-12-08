@@ -3,6 +3,25 @@
 What's new and fixed in Hoshi Reader Android.
 Release notes before v1.3.0 are in [CHANGELOG_ARCHIVE.md](CHANGELOG_ARCHIVE.md).
 
+## [v1.11.0] - 2026-12-08
+
+### Added
+
+- Synced with upstream: Material 3 Expressive reader UI (draggable progress bar with chapter/illustration previews, tabbed Contents/Appearance/Audiobook/TTS panels, and shared TTS tabs in Settings).
+- Create AnkiConnect cards while offline and send or remove them later from **Settings → Anki → Waiting to Send**.
+- Bookshelf **Spines** layout, automatic **Series** grouping, and profile keyboard language hints for search and text fields.
+
+### Changed
+
+- Faster vertical continuous reading for books with heavy furigana on modern Android WebView.
+- Updated floating menus, outlined buttons, and Audio/TTS controls to Material 3 Expressive styling.
+
+### Fixed
+
+- Bound full-screen illustration decoding so very large illustrations open without crashing, and remove extra margins from standalone illustrations in vertical reading.
+- Recover the Dictionary WebView if Android stops its renderer, and keep lookup history entries consistent across redirects.
+- Improve TTU reimport recovery and EPUB navigation.
+
 ## [v1.10.0] - 2026-12-06
 
 ### Added
