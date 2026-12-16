@@ -213,6 +213,7 @@ class LensEngine(private val context: Context) : chimahon.ocr.OcrEngine {
         Log.d(TAG, "Patched runner (${patched.length()} bytes)")
     }
 
+    @android.annotation.SuppressLint("UnsafeDynamicallyLoadedCode")
     fun init() {
         if (initialized) return
         val initStart = SystemClock.elapsedRealtime()

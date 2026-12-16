@@ -9,6 +9,7 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.view.MotionEvent
 import android.webkit.WebView
+import androidx.core.net.toUri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -284,7 +285,7 @@ internal fun PhotoOcrView(
         val decoded = when {
             capturePath != null -> withContext(Dispatchers.IO) { decodeCapture(File(capturePath!!)) }
             pickedUriString != null -> withContext(Dispatchers.IO) {
-                decodePhotoUri(context, Uri.parse(pickedUriString!!))
+                decodePhotoUri(context, pickedUriString!!.toUri())
             }
             else -> {
                 bitmap?.takeUnless { it.isRecycled }?.recycle()

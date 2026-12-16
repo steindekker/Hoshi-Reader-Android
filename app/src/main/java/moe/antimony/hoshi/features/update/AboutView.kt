@@ -1,22 +1,19 @@
 package moe.antimony.hoshi.features.update
 
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
-import moe.antimony.hoshi.features.settings.GroupDivider
 import android.content.res.Resources
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
-import moe.antimony.hoshi.ui.HoshiAlertDialog as AlertDialog
+import moe.antimony.hoshi.ui.HoshiRemovalDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -39,16 +36,22 @@ import moe.antimony.hoshi.LocalHoshiUiDependencies
 import moe.antimony.hoshi.R
 import androidx.compose.foundation.text.selection.SelectionContainer
 import moe.antimony.hoshi.features.settings.SettingsDetailScaffold
-import moe.antimony.hoshi.features.settings.rememberSettingsLoader
+import moe.antimony.hoshi.features.settings.SettingsGroupSpacing
+import moe.antimony.hoshi.features.settings.SettingsLoader
 import moe.antimony.hoshi.features.storage.StorageCleanupCategoryId
 import moe.antimony.hoshi.features.storage.StorageCleanupReport
 import java.io.File
 import java.util.Locale
+import moe.antimony.hoshi.features.settings.SettingsPagePadding
+import moe.antimony.hoshi.features.settings.settingsSegment
+import moe.antimony.hoshi.features.settings.SettingsSection
+import moe.antimony.hoshi.features.settings.SettingsNavigationRow
 
 private const val GitHubRepositoryUrl = "https://github.com/HuangAntimony/Hoshi-Reader-Android"
 
 @Composable
-fun AboutScreen(
+internal fun AboutScreen(
+    recordLoader: SettingsLoader<UpdateDownloadRecord?>,
     onOpenDependencies: () -> Unit,
     onOpenAcknowledgements: () -> Unit,
     onClose: () -> Unit,
@@ -64,7 +67,6 @@ fun AboutScreen(
     val resources = LocalResources.current
     val appContainer = LocalHoshiUiDependencies.current
     val scope = rememberCoroutineScope()
-    val recordLoader = appContainer.updateDownloadStore.record.rememberSettingsLoader()
     var checkState by remember { mutableStateOf<AboutUpdateCheckState>(AboutUpdateCheckState.Idle) }
     var cleanupState by remember { mutableStateOf<StorageCleanupUiState>(StorageCleanupUiState.Idle) }
     var pendingCleanupConfirmation by remember { mutableStateOf<StorageCleanupReport?>(null) }
@@ -72,45 +74,26 @@ fun AboutScreen(
     var updatePromptMessage by remember { mutableStateOf<String?>(null) }
 
     pendingCleanupConfirmation?.let { report ->
-        AlertDialog(
-            onDismissRequest = { pendingCleanupConfirmation = null },
-            title = { Text(stringResource(R.string.about_storage_cleanup_confirm_title)) },
-            text = {
-                Text(
-                    stringResource(
-                        R.string.about_storage_cleanup_confirm_message_format,
-                        formatStorageSize(report.totalSizeBytes),
-                    ),
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        pendingCleanupConfirmation = null
-                        scope.launch {
-                            cleanupState = StorageCleanupUiState.Cleaning(report)
-                            cleanupState = runCatching {
-                                withContext(Dispatchers.IO) {
-                                    appContainer.storageCleanupRepository.clean(report)
-                                }
-                            }.fold(
-                                onSuccess = { StorageCleanupUiState.Ready(it) },
-                                onFailure = { error ->
-                                    if (error is CancellationException) throw error
-                                    StorageCleanupUiState.Error(
-                                        resources.getString(R.string.about_storage_cleanup_failed).withErrorDetails(error),
-                                    )
-                                },
-                            )
+        HoshiRemovalDialog(
+            title = stringResource(R.string.about_storage_cleanup_confirm_title),
+            message = stringResource(R.string.about_storage_cleanup_confirm_message_format, formatStorageSize(report.totalSizeBytes)),
+            onDismiss = { pendingCleanupConfirmation = null },
+            onConfirm = {
+                scope.launch {
+                    cleanupState = StorageCleanupUiState.Cleaning(report)
+                    cleanupState = runCatching {
+                        withContext(Dispatchers.IO) {
+                            appContainer.storageCleanupRepository.clean(report)
                         }
-                    },
-                ) {
-                    Text(stringResource(R.string.action_delete))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingCleanupConfirmation = null }) {
-                    Text(stringResource(R.string.action_cancel))
+                    }.fold(
+                        onSuccess = { StorageCleanupUiState.Ready(it) },
+                        onFailure = { error ->
+                            if (error is CancellationException) throw error
+                            StorageCleanupUiState.Error(
+                                resources.getString(R.string.about_storage_cleanup_failed).withErrorDetails(error),
+                            )
+                        },
+                    )
                 }
             },
         )
@@ -171,25 +154,25 @@ fun AboutScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            contentPadding = SettingsPagePadding,
+            verticalArrangement = Arrangement.spacedBy(SettingsGroupSpacing),
         ) {
             item {
-                AboutSection {
+                SettingsSection {
                     AboutRow(stringResource(R.string.diagnostics_version_name), value = stringResource(R.string.about_version_value, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE))
-                    GroupDivider()
                     AboutRow(stringResource(R.string.build_commit), value = BuildCommit.current?.shortSha
                         ?: stringResource(R.string.diagnostics_unavailable))
                 }
             }
             item {
-                AboutSection(stringResource(R.string.about_updates)) {
+                SettingsSection(title = stringResource(R.string.about_updates)) {
                     AboutRow(
                         title = stringResource(R.string.about_check_updates),
                         detail = if (checkState == AboutUpdateCheckState.Idle && actionableRecord == null) null
                             else if (checkState.hasError(actionableRecord)) null
                             else updateStatusText(resources, checkState, actionableRecord),
                         busy = checkState is AboutUpdateCheckState.Checking,
+                        downloading = actionableRecord?.status == UpdateDownloadRecordStatus.Downloading,
                         onClick = {
                             scope.launch {
                                 checkState = AboutUpdateCheckState.Checking
@@ -214,16 +197,13 @@ fun AboutScreen(
                         },
                     )
                     if (checkState.hasError(actionableRecord)) {
-                        Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                        Column(Modifier.settingsSegment().padding(horizontal = 16.dp, vertical = 8.dp)) {
                             AboutStatusText(updateStatusText(resources, checkState, actionableRecord), true)
                         }
                     }
                     val downloadedFile = actionableRecord?.takeIf { it.status == UpdateDownloadRecordStatus.Downloaded }
                         ?.let { appContainer.updateDownloadManager.updateFile(it.fileName) }?.takeIf(File::isFile)
-                    val availableUpdate = actionableRecord?.takeIf {
-                        it.status == UpdateDownloadRecordStatus.Available || it.status == UpdateDownloadRecordStatus.Skipped ||
-                            it.status == UpdateDownloadRecordStatus.Failed
-                    }?.toAvailableUpdate()
+                    val availableUpdate = actionableRecord?.manualDownload()
                     if (availableUpdate != null) {
                         AboutRow(stringResource(R.string.about_download_stable),
                             enabled = checkState !is AboutUpdateCheckState.Checking, onClick = {
@@ -254,26 +234,29 @@ fun AboutScreen(
                             }
                         })
                     }
-                    GroupDivider()
                     PreviewUpdateControls(previewModel)
                 }
             }
             item {
-                AboutSection(stringResource(R.string.about_project)) {
-                    AboutRow(stringResource(R.string.about_android_project),
-                        detail = stringResource(R.string.about_star_project), onClick = { openLink(GitHubRepositoryUrl) })
+                SettingsSection(title = stringResource(R.string.about_project)) {
+                    AboutLinkRow(
+                        label = stringResource(R.string.about_android_project),
+                        url = GitHubRepositoryUrl,
+                        openLink = openLink,
+                        supportingText = stringResource(R.string.about_star_project),
+                    )
+                    AboutLinkRow(stringResource(R.string.settings_report_issue), "$GitHubRepositoryUrl/issues", openLink)
                 }
             }
             item {
-                AboutSection(stringResource(R.string.about_related_projects)) {
-                    AboutRow(stringResource(R.string.about_ios_project), onClick = { openLink("https://github.com/Manhhao/Hoshi-Reader") })
-                    GroupDivider()
-                    AboutRow(stringResource(R.string.about_desktop_project), onClick = { openLink("https://github.com/Manhhao/Hoshi-Reader-Desktop") })
+                SettingsSection(title = stringResource(R.string.about_related_projects)) {
+                    AboutLinkRow(stringResource(R.string.about_ios_project), "https://github.com/Manhhao/Hoshi-Reader", openLink)
+                    AboutLinkRow(stringResource(R.string.about_desktop_project), "https://github.com/Manhhao/Hoshi-Reader-Desktop", openLink)
                 }
             }
             item { AboutSupportSection(actionsModel, openLink) }
             item {
-                AboutSection(stringResource(R.string.about_storage_cleanup)) {
+                SettingsSection(title = stringResource(R.string.about_storage_cleanup)) {
                     AboutRow(stringResource(R.string.about_scan_storage),
                         detail = if (cleanupState == StorageCleanupUiState.Idle || cleanupState is StorageCleanupUiState.Error) null
                             else storageCleanupStatusText(resources, cleanupState),
@@ -296,7 +279,7 @@ fun AboutScreen(
                             }
                         })
                     if (cleanupState is StorageCleanupUiState.Error) {
-                        Column(Modifier.padding(16.dp)) { AboutStatusText(storageCleanupStatusText(resources, cleanupState), true) }
+                        Column(Modifier.settingsSegment().padding(16.dp)) { AboutStatusText(storageCleanupStatusText(resources, cleanupState), true) }
                     }
                     val report = cleanupState.reportOrNull()
                     if (report != null && report.categories.isNotEmpty()) {
@@ -306,17 +289,15 @@ fun AboutScreen(
                         }
                     }
                     if (report?.hasCleanableItems == true) {
-                        GroupDivider()
                         AboutRow(stringResource(R.string.about_clean_up), enabled = !cleanupState.isBusy,
                             onClick = { pendingCleanupConfirmation = report })
                     }
                 }
             }
             item {
-                AboutSection {
-                    AboutRow(stringResource(R.string.about_dependencies), showChevron = true, onClick = onOpenDependencies)
-                    GroupDivider()
-                    AboutRow(stringResource(R.string.about_attribution), showChevron = true, onClick = onOpenAcknowledgements)
+                SettingsSection {
+                    SettingsNavigationRow(stringResource(R.string.about_dependencies), onClick = onOpenDependencies)
+                    SettingsNavigationRow(stringResource(R.string.about_attribution), onClick = onOpenAcknowledgements)
                 }
             }
         }
@@ -386,8 +367,9 @@ private fun storageCleanupStatusText(resources: Resources, state: StorageCleanup
         is StorageCleanupUiState.Error -> state.message
         is StorageCleanupUiState.Ready -> {
             if (state.report.hasCleanableItems) {
-                resources.getString(
-                    R.string.about_storage_cleanable_format,
+                resources.getQuantityString(
+                    R.plurals.about_storage_cleanable_format,
+                    state.report.categories.size,
                     formatStorageSize(state.report.totalSizeBytes),
                     state.report.categories.size,
                 )

@@ -18,6 +18,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import moe.antimony.hoshi.di.FilesDir
 import moe.antimony.hoshi.di.IoDispatcher
+import moe.antimony.hoshi.epub.discoverBook
 import moe.antimony.hoshi.epub.preservingLocalSeries
 import moe.antimony.hoshi.epub.BookEntry
 import moe.antimony.hoshi.epub.BookEpubFile
@@ -55,6 +56,8 @@ class SyncStorage @Inject constructor(
     internal val bookshelfChanged = libraryRevision.asStateFlow()
     private val downloadedBookChanges = MutableSharedFlow<BookEntry>(extraBufferCapacity = 32)
     internal val downloadedBooks = downloadedBookChanges.asSharedFlow()
+    private val deletedSessions = MutableSharedFlow<String>(extraBufferCapacity = 32)
+    internal val deletedSessionFolders = deletedSessions.asSharedFlow()
     private val localOrderChanges = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     internal val shelfOrderChanged = localOrderChanges.asSharedFlow()
     var onChange: (() -> Unit)? = null
@@ -101,6 +104,10 @@ class SyncStorage @Inject constructor(
     fun notifyBooksChanged() {
         revision.update { it + 1 }
         libraryRevision.update { it + 1 }
+    }
+
+    internal fun notifySessionsDeleted(folder: String) {
+        if (!deletedSessions.tryEmit(folder.syncKey())) libraryRevision.update { it + 1 }
     }
 
     internal fun notifyBookDownloaded(entry: BookEntry) {
@@ -211,7 +218,7 @@ class SyncStorage @Inject constructor(
                 if (record.deleted && root.isDirectory) updateRecord(key) { it.copy(pending = true) }
                 continue
             }
-            val metadata = books.loadMetadata(root) ?: continue
+            val metadata = discoverBook { books.loadMetadata(root) } ?: continue
             prepareBook(root)
             // Live sessions are read/migrated when syncing the book, not during startup.
             if (archived && metadata.completed == null && statistics.loadSessions(root).isEmpty()) empty += root
@@ -384,7 +391,7 @@ class SyncStorage @Inject constructor(
         if (changed) notifyBooksChanged()
     }
 
-    suspend fun handleBookImport(book: BookMetadata, root: File) = transaction {
+    suspend fun handleBookImport(book: BookMetadata, root: File, publishToBookshelf: Boolean = true) = transaction {
         val key = book.folder!!.syncKey()
         val archive = bookDirectory(key, true)
         if (books.loadMetadata(archive) != null) prepareBook(archive)
@@ -398,7 +405,9 @@ class SyncStorage @Inject constructor(
         prepareBook(root)
         for (type in SyncFileType.entries) if (sourceURL(key, type) != null) markFileChanged(key, type)
         updateRecord(key) { it.copy(pending = true, cleanup = it.cleanup + it.generation) }
-        saveChanges()
+        save()
+        notifyLocalFileEdit(publishToBookshelf)
+        onChange?.invoke()
     }
 
     internal suspend fun removeBookEpub(entry: BookEntry, expected: BookEpubFile? = null): Boolean = books.workRegistry.delete(entry.root) {
@@ -661,7 +670,9 @@ class SyncStorage @Inject constructor(
     }
 
     private fun bookDirectoryCandidates(): List<File> =
-        listOf(booksDirectory, booksDirectory.resolve("statistics_archive")).flatMap { it.listFiles().orEmpty().toList() }
+        listOf(booksDirectory, booksDirectory.resolve("statistics_archive")).flatMap { directory ->
+            directory.listFiles().orEmpty().filter { it.isDirectory }
+        }
 
     suspend fun bookDirectories(): List<File> = transaction {
         bookDirectoryCandidates().filter { books.loadMetadata(it) != null }

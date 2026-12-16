@@ -10,6 +10,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -27,31 +28,27 @@ import moe.antimony.hoshi.R
 @Composable
 internal fun DownloadedUpdatePrompt(
     currentVersionName: String = BuildConfig.VERSION_NAME,
-    initialRecord: UpdateDownloadRecord? = UpdateStartupSnapshot.initialRecord,
 ) {
     val context = LocalContext.current
     val appContainer = LocalHoshiUiDependencies.current
     val scope = rememberCoroutineScope()
-    val record by appContainer.updateDownloadStore.record.collectAsStateWithLifecycle(initialValue = null)
-    val liveAvailableKey by appContainer.updatePromptEvents.availablePromptKey.collectAsStateWithLifecycle(
-        initialValue = null,
-    )
+    val record by remember(appContainer, currentVersionName) {
+        appContainer.updatePromptEvents.prompts(
+            records = appContainer.updateDownloadStore.record,
+            currentVersionName = currentVersionName,
+            fileExists = { appContainer.updateDownloadManager.updateFile(it).isFile },
+        )
+    }.collectAsStateWithLifecycle(initialValue = null)
     var dismissedAvailableKey by rememberSaveable { mutableStateOf<String?>(null) }
     var dismissedDownloadedKey by rememberSaveable { mutableStateOf<String?>(null) }
     var promptMessage by rememberSaveable { mutableStateOf<String?>(null) }
 
-    val initialAvailableKey = initialRecord
-        ?.takeIf { it.shouldPromptForAvailable(currentVersionName) }
-        ?.promptKey()
-    val availablePromptKeys = setOfNotNull(initialAvailableKey, liveAvailableKey)
-    val availableRecord = record
-        ?.takeIf { it.shouldPromptForAvailable(currentVersionName) }
-        ?.takeIf { it.promptKey() in availablePromptKeys }
-        ?.takeIf { it.promptKey() != dismissedAvailableKey }
-    val downloadedRecord = record
-        ?.takeIf { it.shouldPromptForInstall(currentVersionName) }
-        ?.takeIf { appContainer.updateDownloadManager.updateFile(it.fileName).isFile }
-        ?.takeIf { it.promptKey() != dismissedDownloadedKey }
+    val availableRecord = record?.takeIf {
+        it.status == UpdateDownloadRecordStatus.Available && it.promptKey() != dismissedAvailableKey
+    }
+    val downloadedRecord = record?.takeIf {
+        it.status == UpdateDownloadRecordStatus.Downloaded && it.promptKey() != dismissedDownloadedKey
+    }
 
     when {
         availableRecord != null -> {
@@ -178,9 +175,10 @@ internal fun UpdateDownloadRecord.shouldPromptForAvailable(currentVersionName: S
     return shouldSurfaceInAbout(currentVersionName)
 }
 
-internal fun UpdateDownloadRecord.shouldPromptForManualAvailable(currentVersionName: String): Boolean {
-    if (status != UpdateDownloadRecordStatus.Available && status != UpdateDownloadRecordStatus.Skipped) return false
-    return shouldSurfaceInAbout(currentVersionName)
+internal fun UpdateDownloadRecord.manualDownload(): AvailableUpdate? = when (status) {
+    UpdateDownloadRecordStatus.Available, UpdateDownloadRecordStatus.Skipped, UpdateDownloadRecordStatus.Failed ->
+        toAvailableUpdate()
+    UpdateDownloadRecordStatus.Downloading, UpdateDownloadRecordStatus.Downloaded -> null
 }
 
 internal fun UpdateDownloadRecord.shouldPromptForInstall(currentVersionName: String): Boolean {
@@ -195,12 +193,10 @@ internal fun UpdateDownloadRecord.shouldSurfaceInAbout(currentVersionName: Strin
 }
 
 internal fun UpdateDownloadRecord.promptKey(): String =
-    listOf(versionName, assetName, sha256.orEmpty()).joinToString(separator = "|")
+    updatePromptKey(versionName, assetName, sha256)
 
 internal fun AvailableUpdate.promptKey(): String =
-    listOf(versionName, assetName, sha256.orEmpty()).joinToString(separator = "|")
+    updatePromptKey(versionName, assetName, sha256)
 
-internal object UpdateStartupSnapshot {
-    @Volatile
-    var initialRecord: UpdateDownloadRecord? = null
-}
+private fun updatePromptKey(versionName: String, assetName: String, digest: String?): String =
+    "$versionName|$assetName|${digest.orEmpty()}"

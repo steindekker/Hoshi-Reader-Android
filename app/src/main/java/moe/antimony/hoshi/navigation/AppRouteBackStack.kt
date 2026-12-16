@@ -17,6 +17,27 @@ internal fun MutableList<NavKey>.collapseLegacyTtsSettings() {
     }
 }
 
+internal fun MutableList<NavKey>.handleMainTabClick(
+    selectedTab: MainTab,
+    requestedTab: MainTab,
+    onSwitch: (MainTab) -> Unit,
+    onBooksHome: () -> Unit,
+    onDictionaryFocus: () -> Unit,
+) {
+    if (requestedTab != selectedTab) {
+        onSwitch(requestedTab)
+        return
+    }
+    when (selectedTab) {
+        MainTab.Books -> onBooksHome()
+        MainTab.Dictionary -> onDictionaryFocus()
+        MainTab.Live, MainTab.Statistics, MainTab.Settings -> {
+            // Keep the original root entry and its saved state. Readers hide the tab bar.
+            if (size > 1 && !containsReaderRoute()) subList(1, size).clear()
+        }
+    }
+}
+
 internal fun MutableList<NavKey>.popAppRoute(
     onReaderRouteRemoved: () -> Unit = {},
 ) {

@@ -10,38 +10,19 @@ import android.net.Uri
 import de.manhhao.hoshi.LookupOptions
 import de.manhhao.hoshi.LookupResult
 import de.manhhao.hoshi.KanjiResult
-import java.io.File
 import java.io.InputStream
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
 import moe.antimony.hoshi.profiles.HoshiProfile
-import moe.antimony.hoshi.profiles.ProfileRepository
 
 @Singleton
 internal class DictionaryRepository @Inject constructor(
     private val storage: DictionaryStorageDataSource,
     private val importDataSource: DictionaryImportDataSource,
     private val lookupQueryService: DictionaryLookupQueryService,
-    private val remoteDataSource: DictionaryRemoteDataSource,
-    private val profileRepository: ProfileRepository,
+    private val remoteDataSource: DictionaryRemoteDataSource = UrlDictionaryRemoteDataSource(),
 ) {
-    internal constructor(
-        @Suppress("UNUSED_PARAMETER")
-        filesDir: File,
-        storage: DictionaryStorageDataSource,
-        importDataSource: DictionaryImportDataSource,
-        lookupQueryService: DictionaryLookupQueryService,
-        remoteDataSource: DictionaryRemoteDataSource = UrlDictionaryRemoteDataSource(),
-        profileRepository: ProfileRepository? = null,
-    ) : this(
-        storage = storage,
-        importDataSource = importDataSource,
-        lookupQueryService = lookupQueryService,
-        remoteDataSource = remoteDataSource,
-        profileRepository = profileRepository ?: ProfileRepository(filesDir),
-    )
-
     private val lookupQueryLock = Any()
 
     @Volatile
@@ -50,8 +31,11 @@ internal class DictionaryRepository @Inject constructor(
     fun loadDictionaries(type: DictionaryType): List<DictionaryInfo> =
         storage.loadDictionaries(type)
 
+    fun loadDictionaries(): Map<DictionaryType, List<DictionaryInfo>> =
+        storage.loadDictionaries()
+
     fun updatableDictionaries(): List<DictionaryUpdateCandidate> =
-        storage.updatableDictionaries()
+        DictionaryManager.updatableDictionaries(loadDictionaries())
 
     fun importDictionary(
         contentResolver: ContentResolver,
@@ -98,7 +82,7 @@ internal class DictionaryRepository @Inject constructor(
             val refreshResult = runCatching {
                 synchronized(lookupQueryLock) {
                     if (addedDictionary) storage.saveConfigFromStorage()
-                    rebuildLookupQueryLocked(profileRepository.state.value.effectiveProfile)
+                    rebuildLookupQueryLocked(storage.effectiveProfile)
                 }
             }
             onDictionariesChanged()
@@ -137,12 +121,12 @@ internal class DictionaryRepository @Inject constructor(
 
     fun updateDictionaries(
         lowRamImport: Boolean = false,
+        onDictionariesChanged: (DictionaryRename?) -> Unit = {},
         onProgress: (DictionaryUpdateProgress) -> Unit = {},
     ): DictionaryUpdateSummary {
         val candidates = updatableDictionaries()
         var successfulCount = 0
         var updatedCount = 0
-        val renames = mutableListOf<DictionaryRename>()
         val failures = mutableListOf<DictionaryUpdateFailure>()
         candidates.forEach { candidate ->
             val installed = candidate.dictionary
@@ -169,23 +153,26 @@ internal class DictionaryRepository @Inject constructor(
                     failures += DictionaryUpdateFailure(installedIndex.title, "Import failed")
                     return@forEach
                 }
-                if (replacement.fileName != installed.path.name) {
-                    storage.deleteDictionary(candidate.type, installed.path.name)
-                }
-                storage.saveConfigsWithUpdatedDictionaryReplacement(
-                    type = candidate.type,
-                    oldFileName = installed.path.name,
-                    replacementFileName = replacement.fileName,
-                    enabled = installed.isEnabled,
-                    order = installed.order,
-                    category = installed.category,
-                )
-                if (replacement.index.title != installedIndex.title) {
-                    renames += DictionaryRename(
-                        oldTitle = installedIndex.title,
-                        newTitle = replacement.index.title,
-                        type = candidate.type,
-                    )
+                var rename: DictionaryRename? = null
+                // The import has committed files. A later config write or cancelled
+                // download must not leave an apparently current native session.
+                try {
+                    synchronized(lookupQueryLock) {
+                        lookupQueryProfile = null
+                        if (replacement.fileName != installed.path.name) {
+                            storage.deleteDictionary(candidate.type, installed.path.name)
+                        }
+                        storage.saveConfigsWithUpdatedDictionaryReplacement(
+                            type = candidate.type,
+                            oldFileName = installed.path.name,
+                            replacementFileName = replacement.fileName,
+                        )
+                        if (replacement.index.title != installedIndex.title) {
+                            rename = DictionaryRename(installedIndex.title, replacement.index.title, candidate.type)
+                        }
+                    }
+                } finally {
+                    onDictionariesChanged(rename)
                 }
                 successfulCount += 1
                 updatedCount += 1
@@ -198,14 +185,11 @@ internal class DictionaryRepository @Inject constructor(
                 )
             }
         }
-        if (updatedCount > 0) {
-            rebuildLookupQuery()
-        }
+        if (updatedCount > 0) ensureLookupQueryReady()
         return DictionaryUpdateSummary(
             checkedCount = candidates.size,
             successfulCount = successfulCount,
             updatedCount = updatedCount,
-            renamedDictionaries = renames,
             failures = failures,
         )
     }
@@ -252,23 +236,21 @@ internal class DictionaryRepository @Inject constructor(
                 }
             }
         }
-        if (importedCount > 0) {
-            rebuildLookupQuery()
-        }
+        if (importedCount > 0) ensureLookupQueryReady()
         return importedCount
     }
 
     fun rebuildLookupQuery() {
         synchronized(lookupQueryLock) {
-            rebuildLookupQueryLocked(profileRepository.state.value.effectiveProfile)
+            rebuildLookupQueryLocked(storage.effectiveProfile)
         }
     }
 
     fun ensureLookupQueryReady() {
-        if (lookupQueryMatches(profileRepository.state.value.effectiveProfile)) return
+        if (lookupQueryMatches(storage.effectiveProfile)) return
         synchronized(lookupQueryLock) {
             while (true) {
-                val profile = profileRepository.state.value.effectiveProfile
+                val profile = storage.effectiveProfile
                 if (lookupQueryMatches(profile)) return
                 rebuildLookupQueryLocked(profile)
             }

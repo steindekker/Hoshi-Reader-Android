@@ -1,5 +1,6 @@
 package moe.antimony.hoshi.dictionary
 
+import moe.antimony.hoshi.profiles.ProfileRepository
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -9,9 +10,30 @@ import java.nio.file.Files
 
 class DictionaryStorageDataSourceTest {
     @Test
+    fun unchangedIndexesReuseParsingButSameSizeReplacementAndRemovalAreVisible() {
+        withTempDir { root ->
+            val storage = DictionaryStorageDataSource(root, ProfileRepository(root))
+            val type = DictionaryType.Term
+            val directory = storage.typeDirectory(type)
+            writeDictionary(directory, "dict", "First")
+            val index = directory.resolve("dict/index.json")
+            val originalTime = index.lastModified()
+            val first = storage.loadDictionaries(type).single().index
+            assertTrue(first === storage.loadDictionaries().getValue(type).single().index)
+            index.writeText(index.readText().replace("First", "Other"))
+            index.setLastModified(originalTime)
+            assertEquals("Other", storage.loadDictionaries(type).single().index.title)
+            index.writeText("invalid")
+            assertTrue(storage.loadDictionaries(type).isEmpty())
+            index.delete()
+            assertTrue(storage.loadDictionaries(type).isEmpty())
+        }
+    }
+
+    @Test
     fun loadDictionariesMergesStoredDirectoriesWithIosConfigOrder() {
         withTempDir { root ->
-            val storage = DictionaryStorageDataSource(root)
+            val storage = DictionaryStorageDataSource(root, ProfileRepository(root))
             writeDictionary(storage.typeDirectory(DictionaryType.Term), "First", "First Title")
             writeDictionary(storage.typeDirectory(DictionaryType.Term), "Second", "Second Title")
             writeDictionary(storage.typeDirectory(DictionaryType.Term), "Unconfigured", "Unconfigured Title")
@@ -46,7 +68,7 @@ class DictionaryStorageDataSourceTest {
     @Test
     fun currentConfigUsesStoredOrderAndEnabledStateWithoutChangingJsonShape() {
         withTempDir { root ->
-            val storage = DictionaryStorageDataSource(root)
+            val storage = DictionaryStorageDataSource(root, ProfileRepository(root))
             writeDictionary(storage.typeDirectory(DictionaryType.Term), "JMdict", "JMdict")
             writeDictionary(storage.typeDirectory(DictionaryType.Frequency), "Freq", "Freq")
             storage.saveConfig(
@@ -62,7 +84,7 @@ class DictionaryStorageDataSourceTest {
             assertEquals(listOf(DictionaryConfig.DictionaryEntry("JMdict", isEnabled = false, order = 0)), config.termDictionaries)
             assertEquals(listOf(DictionaryConfig.DictionaryEntry("Freq", isEnabled = true, order = 0)), config.frequencyDictionaries)
             assertEquals(emptyList<DictionaryConfig.DictionaryEntry>(), config.pitchDictionaries)
-            val configText = root.resolve("Dictionaries/config.json").readText()
+            val configText = ProfileRepository(root).dictionaryConfigFile().readText()
             assertTrue(configText.contains("\"termDictionaries\""))
             assertTrue(configText.contains("\"frequencyDictionaries\""))
             assertTrue(configText.contains("\"pitchDictionaries\""))
@@ -73,7 +95,7 @@ class DictionaryStorageDataSourceTest {
     @Test
     fun categoryAndKanjiConfigurationPersistAcrossReload() {
         withTempDir { root ->
-            val storage = DictionaryStorageDataSource(root)
+            val storage = DictionaryStorageDataSource(root, ProfileRepository(root))
             writeDictionary(storage.typeDirectory(DictionaryType.Term), "JMdict", "JMdict")
             writeDictionary(storage.typeDirectory(DictionaryType.Kanji), "KANJIDIC", "KANJIDIC")
             storage.saveConfig(storage.currentConfig())
@@ -94,7 +116,7 @@ class DictionaryStorageDataSourceTest {
     @Test
     fun deleteDictionaryRemovesOnlyRequestedTypeDirectory() {
         withTempDir { root ->
-            val storage = DictionaryStorageDataSource(root)
+            val storage = DictionaryStorageDataSource(root, ProfileRepository(root))
             val term = writeDictionary(storage.typeDirectory(DictionaryType.Term), "Shared", "Term")
             val pitch = writeDictionary(storage.typeDirectory(DictionaryType.Pitch), "Shared", "Pitch")
 
@@ -108,7 +130,7 @@ class DictionaryStorageDataSourceTest {
     @Test
     fun hasDictionaryWithIndexMatchesSameTypeTitleRegardlessOfRevision() {
         withTempDir { root ->
-            val storage = DictionaryStorageDataSource(root)
+            val storage = DictionaryStorageDataSource(root, ProfileRepository(root))
             writeDictionary(storage.typeDirectory(DictionaryType.Term), "JMdict", "JMdict", revision = "rev1")
             writeDictionary(storage.typeDirectory(DictionaryType.Frequency), "JMdict", "JMdict", revision = "rev1")
 

@@ -1,35 +1,36 @@
 package moe.antimony.hoshi.features.reader
 
+import androidx.activity.compose.BackHandler
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.BorderColor
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.ListItemShapes
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -37,7 +38,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
@@ -45,6 +45,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.pluralStringResource
@@ -54,7 +55,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import java.time.ZoneId
@@ -68,9 +68,10 @@ import moe.antimony.hoshi.content.ContentLanguageProfile
 import moe.antimony.hoshi.epub.EpubBook
 import moe.antimony.hoshi.epub.EpubContentsEntry
 import moe.antimony.hoshi.epub.ReaderHighlight
-import moe.antimony.hoshi.ui.hoshiContentKeyboardOptions
-import moe.antimony.hoshi.ui.hoshiOutlinedTextFieldColors
-import moe.antimony.hoshi.ui.hoshiSingleLineTextFieldLineLimits
+import moe.antimony.hoshi.ui.HoshiLoadingIndicator
+import moe.antimony.hoshi.ui.HoshiSearchHeader
+import moe.antimony.hoshi.ui.HoshiSearchInput
+import moe.antimony.hoshi.ui.SearchHeaderTransition
 import moe.antimony.hoshi.ui.rememberInitiallyCenteredLazyListState
 import moe.antimony.hoshi.ui.rememberSyncedTextFieldState
 import moe.antimony.hoshi.ui.theme.hoshiContainerOutline
@@ -81,7 +82,6 @@ internal enum class ReaderGoToTab(@get:StringRes val labelRes: Int) {
     Chapters(R.string.reader_chapters),
     Highlights(R.string.reader_highlights),
     Gallery(R.string.reader_gallery),
-    Search(R.string.reader_search),
 }
 
 internal fun readerGoToDefaultTab(): ReaderGoToTab = ReaderGoToTab.Chapters
@@ -105,87 +105,86 @@ internal fun ReaderGoToSheet(
     pageIndex: ReaderPageIndex? = null,
 ) {
     var showJumpDialog by remember { mutableStateOf(false) }
-    val searchState = remember(book) { ReaderSearchSheetState() }
     val searchEngine = remember(book) { ReaderSearchEngine(book) }
-
-    LaunchedEffect(book, searchState.searchNonce) {
-        if (searchState.searchNonce == searchState.handledSearchNonce) {
-            return@LaunchedEffect
-        }
-        searchState.handledSearchNonce = searchState.searchNonce
-        val captured = searchState.submittedQuery
-        if (!readerSearchQueryHasMatchableText(captured)) {
-            searchState.clearSubmittedSearch()
-            return@LaunchedEffect
-        }
-        searchState.searching = true
-        searchState.failure = null
-        when (val searchResult = loadReaderSearchResults { withContext(Dispatchers.IO) { searchEngine.search(captured) } }) {
-            is ReaderSearchLoadResult.Success -> {
-                searchState.results = searchResult.value
-                searchState.searching = false
-            }
-            is ReaderSearchLoadResult.Failure -> {
-                searchState.results = emptyList()
-                searchState.searching = false
-                searchState.failure = searchResult.cause
-            }
-        }
-    }
+    var search by remember(book) { mutableStateOf<ReaderSearchSheetState?>(null) }
 
     ReaderBottomPanel(
-        sheetStyle = readerSheetStyle(),
         onDismiss = onDismiss,
         allowHalfHeight = false,
     ) {
-        ReaderGoToBookHeader(
-            book = book,
-            currentPosition = currentPosition,
-            progressDisplay = progressDisplay,
-            onJumpToCharacter = { showJumpDialog = true },
-            modifier = Modifier.padding(horizontal = 16.dp),
-        )
-        val tabs = ReaderGoToTab.entries
-        val pager = rememberReaderSheetPager(tabs, selectedTab, onSelectedTabChange)
-        ReaderSheetTabPager(
-            tabs = tabs, pager = pager, labelRes = { it.labelRes },
-            labelStyle = MaterialTheme.typography.labelLarge, selectedWeight = FontWeight.Bold,
-            unselectedColor = hoshiSurfaces.muted,
-        ) { tab ->
-            when (tab) {
-                ReaderGoToTab.Chapters -> ReaderGoToChaptersTab(
-                    pageIndex = pageIndex,
+        HoshiSearchHeader(
+            search = search,
+            // Keep the sheet header's measurement independent of the changing keyboard inset.
+            modifier = Modifier.wrapContentHeight(Alignment.Top, unbounded = true),
+        ) { state, transition ->
+            if (state == null) {
+                ReaderGoToBookHeader(
                     book = book,
                     currentPosition = currentPosition,
                     progressDisplay = progressDisplay,
-                    onJump = onChapterJump,
-                    modifier = Modifier.fillMaxSize(),
+                    onJumpToCharacter = { showJumpDialog = true },
+                    searchButton = {
+                        transition.SearchButton(stringResource(R.string.reader_search_in_book)) {
+                            search = ReaderSearchSheetState()
+                        }
+                    },
+                    modifier = Modifier.padding(horizontal = 16.dp),
                 )
-                ReaderGoToTab.Highlights -> ReaderGoToHighlightsTab(
-                    progressDisplay = progressDisplay,
-                    pageIndex = pageIndex,
-                    book = book,
-                    highlights = highlights,
-                    onJump = onHighlightJump,
-                    onDelete = onHighlightDelete,
-                    modifier = Modifier.fillMaxSize(),
-                )
-                ReaderGoToTab.Search -> ReaderSearchTab(
-                    active = pager.settledPage == tab.ordinal,
-                    pageIndex = pageIndex,
-                    searchState = searchState,
+            } else {
+                ReaderBookSearchInput(
+                    searchState = state,
                     contentLanguageProfile = contentLanguageProfile,
-                    progressDisplay = progressDisplay,
-                    totalCharacters = book.bookInfo.characterCount,
-                    onJump = onSearchResultJump,
-                    modifier = Modifier.fillMaxSize(),
-                )
-                ReaderGoToTab.Gallery -> ReaderGalleryTab(
-                    book = book,
-                    onImageSelected = onGalleryImageSelected,
-                    modifier = Modifier.fillMaxSize(),
+                    onClose = { search = null },
+                    transition = transition,
                 )
             }
+        }
+
+        // Keep the pager and its scroll positions, but skip measuring hidden lists as the IME moves.
+        val pagerModifier = if (search == null) Modifier.weight(1f) else Modifier.layout { _, _ -> layout(0, 0) {} }
+        Column(pagerModifier) {
+            val tabs = ReaderGoToTab.entries
+            val pager = rememberReaderSheetPager(tabs, selectedTab, onSelectedTabChange)
+            ReaderSheetTabPager(
+                tabs = tabs, pager = pager, labelRes = { it.labelRes },
+                labelStyle = MaterialTheme.typography.labelLarge, selectedWeight = FontWeight.Bold,
+                unselectedColor = hoshiSurfaces.muted,
+            ) { tab ->
+                when (tab) {
+                    ReaderGoToTab.Chapters -> ReaderGoToChaptersTab(
+                        pageIndex = pageIndex,
+                        book = book,
+                        currentPosition = currentPosition,
+                        progressDisplay = progressDisplay,
+                        onJump = onChapterJump,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    ReaderGoToTab.Highlights -> ReaderGoToHighlightsTab(
+                        progressDisplay = progressDisplay,
+                        pageIndex = pageIndex,
+                        book = book,
+                        highlights = highlights,
+                        onJump = onHighlightJump,
+                        onDelete = onHighlightDelete,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    ReaderGoToTab.Gallery -> ReaderGalleryTab(
+                        book = book,
+                        onImageSelected = onGalleryImageSelected,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+        }
+        search?.let { state ->
+            ReaderBookSearchResults(
+                searchState = state,
+                searchEngine = searchEngine,
+                progressDisplay = progressDisplay,
+                totalCharacters = book.bookInfo.characterCount,
+                pageIndex = pageIndex,
+                onJump = onSearchResultJump,
+            )
         }
     }
 
@@ -208,8 +207,7 @@ internal class ReaderSearchSheetState {
     var results by mutableStateOf(emptyList<ReaderSearchResult>())
     var searching by mutableStateOf(false)
     var failure by mutableStateOf<Throwable?>(null)
-    var searchNonce by mutableStateOf(0)
-    var handledSearchNonce by mutableStateOf(0)
+    var searchNonce by mutableIntStateOf(0)
 
     fun updateQuery(value: String) {
         query = value
@@ -224,10 +222,12 @@ internal class ReaderSearchSheetState {
             return
         }
         submittedQuery = query
+        searching = true
+        failure = null
         searchNonce += 1
     }
 
-    fun clearSubmittedSearch() {
+    private fun clearSubmittedSearch() {
         submittedQuery = ""
         results = emptyList()
         searching = false
@@ -236,111 +236,103 @@ internal class ReaderSearchSheetState {
 }
 
 @Composable
-private fun ReaderSearchTab(
-    active: Boolean,
+private fun ReaderBookSearchInput(
     searchState: ReaderSearchSheetState,
     contentLanguageProfile: ContentLanguageProfile,
-    progressDisplay: ReaderProgressDisplay,
-    totalCharacters: Int,
-    onJump: (ReaderSearchResult) -> Unit,
-    modifier: Modifier = Modifier,
-    pageIndex: ReaderPageIndex? = null,
+    onClose: () -> Unit,
+    transition: SearchHeaderTransition,
 ) {
     val focusRequester = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
-    val keyboardController = LocalSoftwareKeyboardController.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val scrollState = rememberScrollState()
+    val field = rememberSyncedTextFieldState(searchState.query, searchState::updateQuery, scrollState)
 
-    var fieldFocused by remember { mutableStateOf(false) }
-    LaunchedEffect(active) {
-        if (active) readerSearchTabActivationAction(
+    fun focusSearch() {
+        readerSearchActivationAction(
             requestFocus = { focusRequester.requestFocus() },
-            showKeyboard = { keyboardController?.show() },
-        ) else if (fieldFocused) {
-            focusManager.clearFocus()
-            keyboardController?.hide()
-        }
-    }
-
-    Column(modifier = modifier.fillMaxWidth()) {
-        ReaderBookSearchField(
-            query = searchState.query,
-            contentLanguageProfile = contentLanguageProfile,
-            onQueryChange = searchState::updateQuery,
-            onSearch = {
-                readerSearchImeAction(
-                    onSearch = searchState::submitQuery,
-                    clearFocus = { focusManager.clearFocus() },
-                    hideKeyboard = { keyboardController?.hide() },
-                )
-            },
-            focusRequester = focusRequester,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                .onFocusChanged { fieldFocused = it.isFocused },
-        )
-        ReaderSearchResultsContent(
-            pageIndex = pageIndex,
-            query = searchState.submittedQuery,
-            searching = searchState.searching,
-            failure = searchState.failure,
-            results = searchState.results,
-            progressDisplay = progressDisplay,
-            totalCharacters = totalCharacters,
-            onJump = onJump,
-            modifier = Modifier.weight(1f),
+            showKeyboard = { keyboard?.show() },
         )
     }
-}
+    fun submit() {
+        readerSearchImeAction(
+            onSearch = searchState::submitQuery,
+            clearFocus = { focusManager.clearFocus() },
+            hideKeyboard = { keyboard?.hide() },
+        )
+    }
+    fun close() {
+        focusManager.clearFocus()
+        keyboard?.hide()
+        onClose()
+    }
+    BackHandler(onBack = ::close)
+    LaunchedEffect(Unit) { focusSearch() }
 
-@Composable
-private fun ReaderBookSearchField(
-    query: String,
-    contentLanguageProfile: ContentLanguageProfile,
-    onQueryChange: (String) -> Unit,
-    onSearch: () -> Unit,
-    focusRequester: FocusRequester,
-    modifier: Modifier = Modifier,
-) {
-    val fieldScrollState = rememberScrollState()
-    val fieldState = rememberSyncedTextFieldState(
-        value = query,
-        onValueChange = onQueryChange,
-        scrollState = fieldScrollState,
-    )
-
-    OutlinedTextField(
-        state = fieldState,
-        modifier = modifier
-            .fillMaxWidth()
+    HoshiSearchInput(
+        state = field,
+        contentLanguageProfile = contentLanguageProfile,
+        placeholder = stringResource(R.string.reader_search_in_book),
+        onSubmit = ::submit,
+        onClear = {
+            searchState.updateQuery("")
+            focusSearch()
+        },
+        onClose = ::close,
+        containerColor = hoshiSurfaces.group,
+        scrollState = scrollState,
+        transition = transition,
+        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
             .focusRequester(focusRequester)
             .onPreviewKeyEvent { event ->
                 if (event.type == KeyEventType.KeyUp && event.key == Key.Enter) {
-                    onSearch()
+                    submit()
                     true
-                } else {
-                    false
-                }
+                } else false
             },
-        placeholder = { Text(stringResource(R.string.reader_search_in_book)) },
-        trailingIcon = {
-            FilledIconButton(onClick = onSearch, enabled = readerSearchQueryHasMatchableText(query)) {
-                Icon(Icons.Rounded.Search, contentDescription = stringResource(R.string.reader_search))
+    )
+}
+
+@Composable
+private fun ColumnScope.ReaderBookSearchResults(
+    searchState: ReaderSearchSheetState,
+    searchEngine: ReaderSearchEngine,
+    progressDisplay: ReaderProgressDisplay,
+    totalCharacters: Int,
+    pageIndex: ReaderPageIndex?,
+    onJump: (ReaderSearchResult) -> Unit,
+) {
+    val query = searchState.submittedQuery
+    if (query.isEmpty()) return
+
+    LaunchedEffect(searchEngine, searchState.searchNonce, query) {
+        when (val searchResult = loadReaderSearchResults { withContext(Dispatchers.IO) { searchEngine.search(query) } }) {
+            is ReaderSearchLoadResult.Success -> {
+                searchState.results = searchResult.value
+                searchState.searching = false
             }
-        },
-        shape = MaterialTheme.shapes.extraLarge,
-        colors = hoshiOutlinedTextFieldColors().copy(
-            focusedContainerColor = hoshiSurfaces.group,
-            unfocusedContainerColor = hoshiSurfaces.group,
-        ),
-        lineLimits = hoshiSingleLineTextFieldLineLimits(),
-        scrollState = fieldScrollState,
-        keyboardOptions = hoshiContentKeyboardOptions(contentLanguageProfile, imeAction = ImeAction.Search),
-        onKeyboardAction = { onSearch() },
+            is ReaderSearchLoadResult.Failure -> {
+                searchState.results = emptyList()
+                searchState.searching = false
+                searchState.failure = searchResult.cause
+            }
+        }
+    }
+
+    ReaderSearchResultsContent(
+        pageIndex = pageIndex,
+        searching = searchState.searching,
+        failure = searchState.failure,
+        results = searchState.results,
+        progressDisplay = progressDisplay,
+        totalCharacters = totalCharacters,
+        onJump = onJump,
+        modifier = Modifier.weight(1f),
     )
 }
 
 @Composable
 private fun ReaderSearchResultsContent(
-    query: String,
     searching: Boolean,
     failure: Throwable?,
     results: List<ReaderSearchResult>,
@@ -352,11 +344,6 @@ private fun ReaderSearchResultsContent(
 ) {
     val resultsByChapter = remember(results) { results.groupBy { it.chapterIndex } }
     when {
-        !readerSearchQueryHasMatchableText(query) -> ReaderGoToEmptyState(
-            icon = Icons.Rounded.Search,
-            text = stringResource(R.string.reader_search_empty_prompt),
-            modifier = modifier,
-        )
         searching -> ReaderGoToLoadingState(modifier = modifier)
         failure != null -> Box(
             modifier = modifier.fillMaxSize().padding(16.dp),
@@ -513,7 +500,7 @@ private fun ReaderGoToHighlightsTab(
     }
     if (highlights.isEmpty()) {
         ReaderGoToEmptyState(
-            icon = Icons.Rounded.Edit,
+            icon = Icons.Rounded.BorderColor,
             text = stringResource(R.string.reader_no_highlights),
             modifier = modifier,
         )
@@ -601,7 +588,7 @@ private fun ReaderGoToLoadingState(modifier: Modifier = Modifier) {
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+            HoshiLoadingIndicator(modifier = Modifier.size(20.dp))
             Text(
                 text = stringResource(R.string.reader_searching),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -624,7 +611,7 @@ internal fun readerSearchImeAction(
     hideKeyboard()
 }
 
-internal fun readerSearchTabActivationAction(
+internal fun readerSearchActivationAction(
     requestFocus: () -> Unit,
     showKeyboard: () -> Unit,
 ) {

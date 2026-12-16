@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Build
 import android.util.Log
 import androidx.core.content.FileProvider
+import androidx.core.graphics.scale
 import androidx.exifinterface.media.ExifInterface
 import chimahon.ocr.OcrLanguage
 import java.io.File
@@ -162,7 +163,7 @@ private fun finalizeDecodedBitmap(
     val scaled = if (factor < 1f) {
         val width = (decoded.width * factor).toInt().coerceAtLeast(1)
         val height = (decoded.height * factor).toInt().coerceAtLeast(1)
-        Bitmap.createScaledBitmap(decoded, width, height, true)
+        decoded.scale(width, height)
     } else {
         decoded
     }

@@ -8,28 +8,19 @@ import java.nio.file.Files
 
 class BookCoverStorageTest {
     @Test
-    fun coverFileResolvesMetadataCoverInsideBookRoot() = runBlocking {
-        val storage = BookStorage(Files.createTempDirectory("hoshi-cover").toFile())
-        val root = storage.createBookDirectory("book")
-        root.resolve("OPS/images").mkdirs()
-        val cover = root.resolve("OPS/images/cover.jpg").apply { writeBytes(byteArrayOf(1, 2, 3)) }
-        val entry = BookEntry(
-            root = root,
-            metadata = BookMetadata(
-                id = "book",
-                title = "Book",
-                cover = "OPS/images/cover.jpg",
-                folder = "book",
-                lastAccess = 1.0,
-            ),
-        )
+    fun archivedCoverMustBelongToTheRecordedBook() = runBlocking {
+        val storage = BookRepository(Files.createTempDirectory("hoshi-archive-cover").toFile())
+        val root = storage.createBookDirectory("book").parentFile!!.resolve("statistics_archive/book").apply { mkdirs() }
+        val cover = root.resolve("cover.jpg").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        val metadata = BookMetadata("book", cover = "Books/statistics_archive/book/cover.jpg", lastAccess = 0.0)
 
-        assertEquals(cover.canonicalFile, storage.coverFile(entry)?.canonicalFile)
+        assertEquals(cover.canonicalFile, storage.coverFile(BookEntry(root, metadata)))
+        assertNull(storage.coverFile(BookEntry(root, metadata.copy(cover = "Books/book/cover.jpg"))))
     }
 
     @Test
     fun coverFileResolvesIosStyleBooksRelativeMetadataCover() = runBlocking {
-        val storage = BookStorage(Files.createTempDirectory("hoshi-cover-ios").toFile())
+        val storage = BookRepository(Files.createTempDirectory("hoshi-cover-ios").toFile())
         val root = storage.createBookDirectory("book")
         val cover = root.resolve("cover.jpg").apply { writeBytes(byteArrayOf(1, 2, 3)) }
         val entry = BookEntry(
@@ -48,19 +39,12 @@ class BookCoverStorageTest {
 
     @Test
     fun coverFileRejectsPathsOutsideBookRoot() = runBlocking {
-        val storage = BookStorage(Files.createTempDirectory("hoshi-cover-unsafe").toFile())
+        val storage = BookRepository(Files.createTempDirectory("hoshi-cover-unsafe").toFile())
         val root = storage.createBookDirectory("book")
-        val entry = BookEntry(
-            root = root,
-            metadata = BookMetadata(
-                id = "book",
-                title = "Book",
-                cover = "../outside.jpg",
-                folder = "book",
-                lastAccess = 1.0,
-            ),
-        )
-
-        assertNull(storage.coverFile(entry))
+        root.resolve("cover.jpg").writeText("local")
+        root.parentFile!!.resolve("outside.jpg").writeText("outside")
+        for (path in listOf("Books/other/cover.jpg", "Books/book/../outside.jpg", "../outside.jpg")) {
+            assertNull(storage.coverFile(BookEntry(root, BookMetadata("book", cover = path, lastAccess = 1.0))))
+        }
     }
 }

@@ -5,6 +5,7 @@ import moe.antimony.hoshi.ui.ErrorDiagnosticEvents
 import java.io.IOException
 import org.junit.Before
 import org.junit.After
+import kotlinx.coroutines.async
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -14,7 +15,6 @@ import moe.antimony.hoshi.epub.BookEntry
 import moe.antimony.hoshi.epub.SavedShelfEdit
 import moe.antimony.hoshi.epub.BookEpubFile
 import moe.antimony.hoshi.epub.BookReadingState
-import moe.antimony.hoshi.epub.LegacyBookMigrationProgress
 import moe.antimony.hoshi.epub.BookMetadata
 import moe.antimony.hoshi.epub.BookShelf
 import moe.antimony.hoshi.epub.BookSortOption
@@ -26,6 +26,7 @@ import moe.antimony.hoshi.features.sync.SyncDirection
 import moe.antimony.hoshi.features.sync.SyncResult
 import moe.antimony.hoshi.ui.UiText
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -42,6 +43,8 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.test.resetMain
 import moe.antimony.hoshi.epub.BookRepository
+import moe.antimony.hoshi.epub.ReadingSession
+import moe.antimony.hoshi.features.statistics.AndroidStatisticsRepository
 import moe.antimony.hoshi.features.sync.SyncShelves
 import moe.antimony.hoshi.features.sync.Timestamped
 import moe.antimony.hoshi.features.sync.SyncStorage
@@ -51,7 +54,7 @@ class BookshelfViewModelTest {
     @After fun drainDiagnostics() { ErrorDiagnosticEvents.buffer.drain() }
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-    @Test fun localImportNotificationsKeepBatchProgressAndRefreshOnlyAtCompletion() = runTest {
+    @Test fun externalChangesDuringImportKeepProgressAndRefreshOnlyAtCompletion() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         Dispatchers.setMain(dispatcher)
         val root = java.nio.file.Files.createTempDirectory("hoshi-import-notifications").toFile()
@@ -64,7 +67,7 @@ class BookshelfViewModelTest {
         var imported = 0
         try {
             runCurrent()
-            viewModel.reloadBookEntries()
+            viewModel.onBookshelfVisible()
             runCurrent()
             viewModel.importBooks((0..2).map { index ->
                 PendingBookImport("content://fixture/book-$index.epub", "book-$index.epub") {
@@ -74,13 +77,13 @@ class BookshelfViewModelTest {
                     books.saveMetadata(bookRoot, metadata)
                     bookRoot.resolve("book.epub").writeText("fixture payload")
                     repository.entries = repository.entries + BookEntry(bookRoot, metadata)
-                    storage.handleBookImport(metadata, bookRoot)
+                    storage.handleBookImport(metadata, bookRoot, publishToBookshelf = false)
                     imported++
-                    metadata.id
+                    BookEntry(bookRoot, metadata)
                 }
             })
             runCurrent()
-            assertTrue(viewModel.uiState.value.isLoading)
+            assertFalse(viewModel.uiState.value.isLoading)
             assertEquals("Importing 1 / 3...", viewModel.uiState.value.blockingProgressMessage.testString())
 
             gates[0].complete(Unit)
@@ -91,25 +94,25 @@ class BookshelfViewModelTest {
             assertTrue(books.reorderShelves(listOf("A", "B"), listOf("B", "A")))
             advanceTimeBy(1_999)
             runCurrent()
-            assertTrue(viewModel.uiState.value.isLoading)
+            assertFalse(viewModel.uiState.value.isLoading)
             advanceTimeBy(1)
             runCurrent()
             assertEquals(1, imported)
-            assertTrue(viewModel.uiState.value.isLoading)
+            assertFalse(viewModel.uiState.value.isLoading)
             assertEquals("Importing 2 / 3...", viewModel.uiState.value.blockingProgressMessage.testString())
-            assertEquals(1, repository.loadRequests.size)
+            assertEquals(1, repository.loadCount)
             assertTrue(viewModel.uiState.value.bookEntries.isEmpty())
 
             gates[1].complete(Unit)
             runCurrent()
             assertEquals(2, imported)
             assertEquals("Importing 3 / 3...", viewModel.uiState.value.blockingProgressMessage.testString())
-            assertTrue(viewModel.uiState.value.isLoading)
+            assertFalse(viewModel.uiState.value.isLoading)
             advanceTimeBy(2_000)
             runCurrent()
             assertEquals(2, imported)
             assertEquals("Importing 3 / 3...", viewModel.uiState.value.blockingProgressMessage.testString())
-            assertEquals(1, repository.loadRequests.size)
+            assertEquals(1, repository.loadCount)
             assertTrue(viewModel.uiState.value.bookEntries.isEmpty())
 
             gates[2].complete(Unit)
@@ -119,22 +122,41 @@ class BookshelfViewModelTest {
             assertNull(viewModel.uiState.value.blockingProgressMessage)
             advanceTimeBy(2_000)
             runCurrent()
-            assertEquals(2, repository.loadRequests.size)
+            assertEquals(2, repository.loadCount)
             // A fast import consumes an already scheduled refresh instead of reloading twice.
             storage.notifyBooksChanged()
             runCurrent()
-            viewModel.importBook("content://fixture/fast.epub") { "fast" }
+            viewModel.importBook("content://fixture/fast.epub") { bookEntry("fast") }
             runCurrent()
-            assertEquals(3, repository.loadRequests.size)
+            assertEquals(3, repository.loadCount)
             advanceTimeBy(2_000)
             runCurrent()
-            assertEquals(3, repository.loadRequests.size)
+            assertEquals(3, repository.loadCount)
+            // A sync invalidation while reading the imported file must supersede that snapshot.
+            val read = CompletableDeferred<Unit>()
+            repository.singleBookLoadGate = read
+            val added = bookEntry("added")
+            repository.entries += added
+            viewModel.importBook("content://fixture/added.epub") { added }
+            runCurrent()
+            assertEquals("added", repository.singleBookRequests.last())
+            val remote = bookEntry("from-sync")
+            repository.entries += remote
+            storage.notifyBooksChanged()
+            runCurrent()
+            read.complete(Unit)
+            runCurrent()
+            assertTrue(remote in viewModel.uiState.value.bookEntries)
+            assertEquals(4, repository.loadCount)
+            advanceTimeBy(2_000)
+            runCurrent()
+            assertEquals(4, repository.loadCount)
             // Notifications after the import still refresh normally.
             storage.notifyBooksChanged()
             runCurrent()
             advanceTimeBy(2_000)
             runCurrent()
-            assertEquals(4, repository.loadRequests.size)
+            assertEquals(5, repository.loadCount)
         } finally {
             viewModel.viewModelScope.coroutineContext[Job]!!.cancelAndJoin()
             Dispatchers.resetMain()
@@ -152,10 +174,10 @@ class BookshelfViewModelTest {
         viewModel.reloadBookEntries()
         viewModel.importBook("content://fixture/book.epub", "book.epub") {
             importGate.await()
-            "imported"
+            bookEntry("imported")
         }
         loadGate.complete(Unit)
-        assertTrue(viewModel.uiState.value.isLoading)
+        assertFalse(viewModel.uiState.value.isLoading)
         assertEquals("Importing book.epub...", viewModel.uiState.value.blockingProgressMessage.testString())
         importGate.complete(Unit)
         assertFalse(viewModel.uiState.value.isLoading)
@@ -167,7 +189,6 @@ class BookshelfViewModelTest {
         val importGate = CompletableDeferred<Unit>()
         val loadGate = CompletableDeferred<Unit>()
         val repository = FakeBookshelfRepository(
-            migrationProgressEvents = listOf(LegacyBookMigrationProgress(1, 2)),
             loadPlans = ArrayDeque(listOf(FakeBookshelfRepository.LoadPlan(loadGate, emptyList()))),
         )
         val viewModel = BookshelfViewModel(repository, testScope())
@@ -175,12 +196,12 @@ class BookshelfViewModelTest {
             scanGate.await()
             listOf(PendingBookImport("content://fixture/book.epub", "book.epub") {
                 importGate.await()
-                "imported"
+                bookEntry("imported")
             })
         }
         viewModel.reloadBookEntries()
-        assertTrue(repository.loadRequests.isEmpty())
-        assertTrue(viewModel.uiState.value.isLoading)
+        assertEquals(0, repository.loadCount)
+        assertFalse(viewModel.uiState.value.isLoading)
         assertEquals("Scanning folder...", viewModel.uiState.value.blockingProgressMessage.testString())
         scanGate.complete(Unit)
         assertEquals("Importing book.epub...", viewModel.uiState.value.blockingProgressMessage.testString())
@@ -188,7 +209,7 @@ class BookshelfViewModelTest {
         assertTrue(viewModel.uiState.value.isLoading)
         assertEquals("Importing book.epub...", viewModel.uiState.value.blockingProgressMessage.testString())
         loadGate.complete(Unit)
-        assertEquals(1, repository.loadRequests.size)
+        assertEquals(1, repository.loadCount)
         assertFalse(viewModel.uiState.value.isLoading)
         assertNull(viewModel.uiState.value.blockingProgressMessage)
     }
@@ -202,14 +223,14 @@ class BookshelfViewModelTest {
             throw IOException("Folder unavailable")
         }
         viewModel.reloadBookEntries()
-        assertTrue(repository.loadRequests.isEmpty())
+        assertEquals(0, repository.loadCount)
         scanGate.complete(Unit)
-        assertEquals(1, repository.loadRequests.size)
+        assertEquals(1, repository.loadCount)
         assertFalse(viewModel.uiState.value.isLoading)
         assertNull(viewModel.uiState.value.blockingProgressMessage)
         assertTrue(viewModel.uiState.value.errorMessage.testString()!!.contains("Folder unavailable"))
-        viewModel.importBook("content://fixture/book.epub", "book.epub") { "imported" }
-        assertEquals(2, repository.loadRequests.size)
+        viewModel.importBook("content://fixture/book.epub", "book.epub") { bookEntry("imported") }
+        assertEquals(2, repository.loadCount)
         assertNull(viewModel.uiState.value.errorMessage)
     }
 
@@ -219,12 +240,12 @@ class BookshelfViewModelTest {
             FakeBookshelfRepository.LoadPlan(loadGate, emptyList()),
         )))
         val viewModel = BookshelfViewModel(repository, testScope())
-        viewModel.importBook("content://fixture/book.epub") { "imported" }
+        viewModel.importBook("content://fixture/book.epub") { bookEntry("imported") }
         repository.entries = listOf(bookEntry("arrived-during-final-load"))
         viewModel.reloadBookEntries()
-        assertEquals(1, repository.loadRequests.size)
+        assertEquals(1, repository.loadCount)
         loadGate.complete(Unit)
-        assertEquals(2, repository.loadRequests.size)
+        assertEquals(2, repository.loadCount)
         assertEquals(repository.entries, viewModel.uiState.value.bookEntries)
         assertFalse(viewModel.uiState.value.isLoading)
         assertNull(viewModel.uiState.value.blockingProgressMessage)
@@ -236,15 +257,15 @@ class BookshelfViewModelTest {
         var secondImported = false
         viewModel.importBooks(listOf(
             PendingBookImport("cancelled") { throw CancellationException("Left bookshelf") },
-            PendingBookImport("second") { secondImported = true; "second" },
+            PendingBookImport("second") { secondImported = true; bookEntry("second") },
         ))
         assertFalse(secondImported)
         assertNull(viewModel.uiState.value.errorMessage)
         assertNull(viewModel.uiState.value.blockingProgressMessage)
         assertFalse(viewModel.uiState.value.isLoading)
         assertTrue(ErrorDiagnosticEvents.buffer.drain().isEmpty())
-        viewModel.importBook("retry") { "imported" }
-        assertEquals(1, repository.loadRequests.size)
+        viewModel.importBook("retry") { bookEntry("imported") }
+        assertEquals(1, repository.loadCount)
     }
 
     @Test fun manualSyncFailureReachesVisibleStateAndHistory() {
@@ -306,6 +327,38 @@ class BookshelfViewModelTest {
         assertEquals(listOf("First"), attempted)
         assertNull(viewModel.uiState.value.errorMessage)
         assertTrue(ErrorDiagnosticEvents.buffer.drain().isEmpty())
+    }
+
+    @Test
+    fun launchReusesLocalDiscoveryRegardlessOfDisplayOrderAndDoesNotWaitForDrive() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val recent = bookEntry("Z").let { it.copy(metadata = it.metadata.copy(lastAccess = 1000.0)) }
+        val old = bookEntry("A").let { it.copy(metadata = it.metadata.copy(lastAccess = 1.0)) }
+        val repository = FakeBookshelfRepository(
+            entries = listOf(recent, old),
+            settings = BookshelfSettings(sortOption = BookSortOption.Title),
+            remoteLoadGate = gate,
+        )
+        val viewModel = BookshelfViewModel(repository, this)
+        val launch = async { viewModel.recentBookIdForLaunch() }
+        testScheduler.runCurrent()
+        assertFalse(launch.isCompleted)
+        viewModel.onBookshelfVisible()
+        testScheduler.runCurrent()
+        assertEquals("Z", launch.await())
+        assertEquals(listOf(old, recent), viewModel.uiState.value.bookEntries)
+        assertEquals(1, repository.loadCount)
+        assertEquals(1, repository.remoteLoadRequests.size)
+        gate.complete(Unit)
+    }
+
+    @Test
+    fun initialDiscoveryFailureReleasesTheStartupRoute() = runTest {
+        val viewModel = BookshelfViewModel(FakeBookshelfRepository(localLoadError = IOException("offline")), this)
+        viewModel.onBookshelfVisible()
+        assertNull(viewModel.recentBookIdForLaunch())
+        assertFalse(viewModel.uiState.value.hasLoadedBooks)
+        assertTrue(viewModel.uiState.value.errorMessage != null)
     }
 
     @Test
@@ -500,33 +553,6 @@ class BookshelfViewModelTest {
     }
 
     @Test
-    fun reloadBooksShowsLegacyPackedMigrationProgressWhileLoading() {
-        val continueLoad = CompletableDeferred<Unit>()
-        val entry = bookEntry("legacy-book")
-        val repository = FakeBookshelfRepository(
-            migrationProgressEvents = listOf(LegacyBookMigrationProgress(current = 1, total = 2)),
-            loadPlans = ArrayDeque(
-                listOf(
-                    FakeBookshelfRepository.LoadPlan(
-                        gate = continueLoad,
-                        entries = listOf(entry),
-                    ),
-                ),
-            ),
-        )
-        val viewModel = BookshelfViewModel(repository, testScope())
-
-        viewModel.reloadBookEntries()
-
-        assertEquals("Preparing older books 1 / 2...", viewModel.uiState.value.blockingProgressMessage.testString())
-
-        continueLoad.complete(Unit)
-
-        assertEquals(listOf(entry), viewModel.uiState.value.bookEntries)
-        assertNull(viewModel.uiState.value.blockingProgressMessage.testString())
-    }
-
-    @Test
     fun reloadBooksPublishesRemoteGoogleDriveBooksSeparatelyFromLocalEntries() {
         val remote = remoteEntry("drive-folder", "Remote Book")
         val repository = FakeBookshelfRepository(
@@ -694,7 +720,7 @@ class BookshelfViewModelTest {
 
         assertEquals(listOf(local), viewModel.uiState.value.bookEntries)
         assertEquals(listOf(newRemote), viewModel.uiState.value.remoteBookEntries)
-        assertEquals(listOf(BookSortOption.Recent), repository.loadRequests)
+        assertEquals(1, repository.loadCount)
         assertEquals(listOf(listOf("local-book"), listOf("local-book")), repository.remoteLoadRequests)
     }
 
@@ -720,6 +746,101 @@ class BookshelfViewModelTest {
         assertEquals(listOf("newer-local-book"), viewModel.uiState.value.bookEntries.map { it.metadata.id })
     }
 
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun remoteImportReloadsOnceAfterSidecarsAndStillRefreshesAfterPartialFailure() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        val root = java.nio.file.Files.createTempDirectory("hoshi-remote-refresh").toFile()
+        val books = BookRepository(root, dispatcher)
+        val storage = SyncStorage(root, books, dispatcher)
+        val repository = FakeBookshelfRepository()
+        val viewModel = BookshelfViewModel(repository, storage, dispatcher)
+        try {
+            viewModel.onBookshelfVisible()
+            runCurrent()
+            val remote = remoteEntry("drive", "Book")
+            val local = bookEntry("book").copy(root = books.createBookDirectory("book"))
+            val gate = CompletableDeferred<Unit>()
+            repository.remoteImport = {
+                books.sidecarDataSource.saveMetadata(local.root, local.metadata)
+                storage.finishRemoteImport(local) {
+                    gate.await()
+                    repository.entries = listOf(local)
+                }
+            }
+            viewModel.importRemoteBook(remote, syncStats = true, syncAudioBook = false)
+            runCurrent()
+            advanceTimeBy(3_000)
+            runCurrent()
+            assertEquals(1, repository.loadCount)
+            gate.complete(Unit)
+            runCurrent()
+            advanceTimeBy(3_000)
+            runCurrent()
+            assertEquals(listOf(local), viewModel.uiState.value.bookEntries)
+            assertEquals(2, repository.loadCount)
+            assertEquals(2, repository.remoteLoadRequests.size)
+
+            val partial = bookEntry("partial").copy(root = books.createBookDirectory("partial"))
+            repository.remoteImport = {
+                books.sidecarDataSource.saveMetadata(partial.root, partial.metadata)
+                storage.finishRemoteImport(partial) {
+                    repository.entries += partial
+                    throw IOException("sidecar failed")
+                }
+            }
+            viewModel.importRemoteBook(remoteEntry("other", "Partial"), syncStats = true, syncAudioBook = false)
+            advanceTimeBy(3_000)
+            runCurrent()
+            assertTrue(partial in viewModel.uiState.value.bookEntries)
+            assertEquals(3, repository.loadCount)
+            assertNotNull(viewModel.uiState.value.errorMessage)
+        } finally {
+            viewModel.viewModelScope.coroutineContext[Job]!!.cancelAndJoin()
+            Dispatchers.resetMain()
+            root.deleteRecursively()
+        }
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun deletingLastSessionInStatisticsRefreshesOnlyItsBookWhileShelfIsHidden() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        val root = java.nio.file.Files.createTempDirectory("hoshi-statistics-reading-state").toFile()
+        val books = BookRepository(root, dispatcher)
+        val storage = SyncStorage(root, books, dispatcher)
+        val statistics = AndroidStatisticsRepository(books.statisticsStore, dispatcher, storage)
+        val repository = FakeBookshelfRepository()
+        val viewModel = BookshelfViewModel(repository, storage, dispatcher)
+        try {
+            val entry = bookEntry("book").copy(root = books.createBookDirectory("book"))
+            books.sidecarDataSource.saveMetadata(entry.root, entry.metadata)
+            books.statisticsStore.applySessions(entry.root, mapOf("session" to Timestamped(1, ReadingSession(0, 10, 0, 1.0))))
+            repository.entries = listOf(entry, bookEntry("other"))
+            repository.readingStateById = mapOf("book" to books.loadReadingState(entry.root))
+            viewModel.onBookshelfVisible()
+            runCurrent()
+            assertTrue(viewModel.uiState.value.bookReadingStateById.getValue("book").canMarkUnread)
+            viewModel.onBookshelfHidden()
+            val gate = CompletableDeferred<Unit>()
+            repository.singleBookLoadGate = gate
+            statistics.deleteSessions("book", listOf("session"))
+            repository.readingStateById = mapOf("book" to books.loadReadingState(entry.root))
+            gate.complete(Unit)
+            runCurrent()
+            viewModel.onBookshelfVisible()
+            advanceTimeBy(3_000)
+            runCurrent()
+            assertFalse(viewModel.uiState.value.bookReadingStateById.getValue("book").canMarkUnread)
+            assertEquals(listOf("book"), repository.singleBookRequests)
+            assertEquals(1, repository.loadCount)
+        } finally {
+            viewModel.viewModelScope.coroutineContext[Job]!!.cancelAndJoin()
+            Dispatchers.resetMain()
+            root.deleteRecursively()
+        }
+    }
+
     @Test
     fun remoteImportRediscoversBooksButRemoteDeletionDoesNot() {
         val remote = remoteEntry("drive-folder", "Remote Book")
@@ -732,7 +853,7 @@ class BookshelfViewModelTest {
         assertEquals(listOf(ImportedRemoteBook(remote, syncStats = true, syncAudioBook = false)), repository.importedRemoteEntries)
         assertEquals(listOf(remote), repository.deletedRemoteEntries)
         assertTrue(viewModel.uiState.value.remoteBookEntries.isEmpty())
-        assertEquals(listOf(BookSortOption.Recent), repository.loadRequests)
+        assertEquals(1, repository.loadCount)
     }
 
     @Test
@@ -938,7 +1059,7 @@ class BookshelfViewModelTest {
         assertEquals(BookshelfHomeLayout.List, viewModel.uiState.value.homeLayout)
         assertEquals(BookSortOption.Title, viewModel.uiState.value.sortOption)
         assertEquals(1, repository.viewSettingsWrites.size)
-        assertTrue(repository.loadRequests.isEmpty())
+        assertEquals(0, repository.loadCount)
     }
 
     @Test
@@ -983,7 +1104,7 @@ class BookshelfViewModelTest {
         assertTrue(firstFinished)
         assertEquals(second.metadata.id, viewModel.uiState.value.openReaderBookId)
         assertTrue(viewModel.uiState.value.remoteImportProgressById.isEmpty())
-        assertEquals(listOf(BookSortOption.Recent), repository.loadRequests)
+        assertEquals(1, repository.loadCount)
     }
 
     @Test
@@ -997,7 +1118,7 @@ class BookshelfViewModelTest {
 
         assertEquals("book-a", viewModel.uiState.value.openReaderBookId)
         assertEquals(emptyList<BookEntry>(), viewModel.uiState.value.bookEntries)
-        assertEquals(emptyList<BookSortOption>(), repository.loadRequests)
+        assertEquals(0, repository.loadCount)
         assertFalse(viewModel.uiState.value.isLoading)
 
         viewModel.consumeOpenReaderEvent()
@@ -1024,25 +1145,25 @@ class BookshelfViewModelTest {
         viewModel.openBook(cloud)
 
         assertEquals("book-a", viewModel.uiState.value.openReaderBookId)
-        assertEquals(2, repository.loadRequests.size)
+        assertEquals(2, repository.loadCount)
         staleLoad.complete(Unit)
         assertEquals("book-a.epub", viewModel.uiState.value.bookEntries.single().metadata.epub)
     }
 
     @Test
     fun importingBookRefreshesShelfWithoutOpeningReaderOnSuccess() {
-        val repository = FakeBookshelfRepository(importBookId = "imported-book")
+        val repository = FakeBookshelfRepository()
         val viewModel = BookshelfViewModel(repository, testScope())
 
         viewModel.importBook(
             importKey = "content://books/import.epub",
             displayName = "import.epub",
         ) {
-            repository.importBookId
+            bookEntry("imported-book")
         }
 
         assertNull(viewModel.uiState.value.openReaderBookId)
-        assertEquals(listOf(BookSortOption.Recent), repository.loadRequests)
+        assertEquals(1, repository.loadCount)
         assertFalse(viewModel.uiState.value.isLoading)
         assertNull(viewModel.uiState.value.blockingProgressMessage.testString())
         assertNull(viewModel.uiState.value.errorMessage.testString())
@@ -1059,7 +1180,7 @@ class BookshelfViewModelTest {
             displayName = "import.epub",
         ) {
             continueImport.await()
-            "imported-book"
+            bookEntry("imported-book")
         }
 
         assertEquals("Importing import.epub...", viewModel.uiState.value.blockingProgressMessage.testString())
@@ -1091,7 +1212,7 @@ class BookshelfViewModelTest {
             importKey = "content://books/import.epub",
             displayName = "import.epub",
         ) {
-            "retry-book"
+            bookEntry("retry-book")
         }
 
         assertNull(viewModel.uiState.value.openReaderBookId)
@@ -1155,12 +1276,12 @@ class BookshelfViewModelTest {
         )
         viewModel.importBook("content://books/import.epub", "import.epub") {
             continueImport.await()
-            "imported-book"
+            bookEntry("imported-book")
         }
 
         viewModel.renameBook(entry, "Renamed")
 
-        assertTrue(viewModel.uiState.value.isLoading)
+        assertFalse(viewModel.uiState.value.isLoading)
         assertEquals("Importing import.epub...", viewModel.uiState.value.blockingProgressMessage.testString())
         assertEquals("Could not update the bookshelf.\nDisk full", viewModel.uiState.value.errorMessage.testString())
 
@@ -1181,7 +1302,7 @@ class BookshelfViewModelTest {
         ) {
             importCount += 1
             continueImport.await()
-            "imported-book"
+            bookEntry("imported-book")
         }
 
         viewModel.importBook(
@@ -1189,7 +1310,7 @@ class BookshelfViewModelTest {
             displayName = "import.epub",
         ) {
             importCount += 1
-            "duplicate-book"
+            bookEntry("duplicate-book")
         }
 
         assertEquals(1, importCount)
@@ -1208,13 +1329,125 @@ class BookshelfViewModelTest {
         val viewModel = BookshelfViewModel(repository, testScope())
         var imported = 0
         viewModel.importBooks(listOf("one", "two").map { name ->
-            PendingBookImport(name, "$name.epub") { imported++; name }
+            PendingBookImport(name, "$name.epub") { imported++; bookEntry(name) }
         })
         assertEquals(2, imported)
         val events = ErrorDiagnosticEvents.buffer.drain()
         assertEquals(UiText.Resource(R.string.bookshelf_update_failed), events.single().operation)
         assertTrue(events.single().error === failure)
         assertFalse(viewModel.uiState.value.isLoading)
+    }
+
+    @Test fun switchingTabsReusesTheShelfAndAnInFlightDiscovery() = runTest {
+        val entry = bookEntry("kept")
+        val gate = CompletableDeferred<Unit>()
+        val repository = FakeBookshelfRepository(
+            loadPlans = ArrayDeque(listOf(FakeBookshelfRepository.LoadPlan(gate, listOf(entry)))),
+        )
+        val viewModel = BookshelfViewModel(repository, this)
+        viewModel.onBookshelfVisible()
+        viewModel.onBookshelfHidden()
+        viewModel.onBookshelfVisible()
+        testScheduler.runCurrent()
+        assertEquals(1, repository.loadCount)
+        gate.complete(Unit)
+        testScheduler.runCurrent()
+        val initial = viewModel.uiState.value
+        repeat(3) {
+            viewModel.onBookshelfHidden()
+            viewModel.onBookshelfVisible()
+            testScheduler.runCurrent()
+        }
+        assertSame(initial, viewModel.uiState.value)
+        assertEquals(listOf(entry), initial.bookEntries)
+        assertEquals(1, repository.loadCount)
+        assertEquals(1, repository.remoteLoadRequests.size)
+        assertTrue(repository.singleBookRequests.isEmpty())
+    }
+
+    @Test fun returningFromExternalReaderRefreshesEveryVisitedBookAndRescansForAnUnknownId() {
+        val entries = listOf(bookEntry("a"), bookEntry("b"), bookEntry("c"))
+        val repository = FakeBookshelfRepository(entries = entries)
+        val viewModel = BookshelfViewModel(repository, testScope())
+        viewModel.onBookshelfVisible()
+        viewModel.onBookshelfHidden()
+        repository.progressById = mapOf("a" to 0.3, "c" to 0.8)
+        viewModel.onBookshelfVisible(setOf("a", "c"))
+        assertEquals(listOf("a", "c"), repository.singleBookRequests.sorted())
+        assertEquals(0.3, viewModel.uiState.value.bookProgressById.getValue("a"), 0.0)
+        assertEquals(0.8, viewModel.uiState.value.bookProgressById.getValue("c"), 0.0)
+        assertEquals(1, repository.loadCount)
+        viewModel.onBookshelfHidden()
+        repository.entries = listOf(bookEntry("new"))
+        viewModel.onBookshelfVisible(setOf("new"))
+        assertEquals(2, repository.loadCount)
+        assertEquals(repository.entries, viewModel.uiState.value.bookEntries)
+    }
+
+    @Test fun changedRemoteSourceClearsOldResultsAndRetriesWithoutReloadingLocalBooks() {
+        val previous = remoteEntry("previous", "Old account")
+        val next = remoteEntry("next", "New account")
+        val repository = FakeBookshelfRepository(entries = listOf(bookEntry("local")), remoteEntries = listOf(previous))
+        val viewModel = BookshelfViewModel(repository, testScope())
+        viewModel.onBookshelfVisible()
+        assertEquals(listOf(previous), viewModel.uiState.value.remoteBookEntries)
+        viewModel.onBookshelfHidden()
+        repository.remoteBooksRevision.value++
+        repository.remoteLoadError = java.net.UnknownHostException("offline")
+        viewModel.onBookshelfVisible()
+        assertTrue(viewModel.uiState.value.remoteBookEntries.isEmpty())
+        assertNull(viewModel.uiState.value.errorMessage)
+        viewModel.onBookshelfHidden()
+        repository.remoteLoadError = null
+        repository.remoteEntries = listOf(next)
+        viewModel.onBookshelfVisible()
+        assertEquals(listOf(next), viewModel.uiState.value.remoteBookEntries)
+        assertEquals(3, repository.remoteLoadRequests.size)
+        assertEquals(1, repository.loadCount)
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun hiddenShelfCoalescesRestoreAndAccountChangesAndDiscardsOldRemoteResponses() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        val root = java.nio.file.Files.createTempDirectory("hoshi-restore-refresh").toFile()
+        val storage = SyncStorage(root, BookRepository(root, dispatcher), dispatcher)
+        val gate = CompletableDeferred<Unit>()
+        val repository = FakeBookshelfRepository(
+            entries = listOf(bookEntry("old")),
+            remoteEntries = listOf(remoteEntry("old", "Before")),
+            remoteLoadGate = gate,
+        )
+        val viewModel = BookshelfViewModel(repository, storage, dispatcher)
+        try {
+            viewModel.onBookshelfVisible()
+            runCurrent()
+            viewModel.onBookshelfHidden()
+            storage.notifyBooksChanged()
+            storage.notifyBooksChanged()
+            repository.remoteBooksRevision.value++
+            runCurrent()
+            gate.complete(Unit)
+            advanceTimeBy(3_000)
+            runCurrent()
+            assertTrue(viewModel.uiState.value.remoteBookEntries.isEmpty())
+            assertEquals(1, repository.loadCount)
+            assertEquals(1, repository.remoteLoadRequests.size)
+            repository.entries = listOf(bookEntry("restored"))
+            repository.remoteEntries = listOf(remoteEntry("new", "After"))
+            viewModel.onBookshelfVisible()
+            runCurrent()
+            advanceTimeBy(3_000)
+            runCurrent()
+            assertEquals(repository.entries, viewModel.uiState.value.bookEntries)
+            assertEquals(repository.remoteEntries, viewModel.uiState.value.remoteBookEntries)
+            assertEquals(2, repository.loadCount)
+            assertEquals(2, repository.remoteLoadRequests.size)
+        } finally {
+            viewModel.viewModelScope.coroutineContext[Job]!!.cancelAndJoin()
+            Dispatchers.resetMain()
+            root.deleteRecursively()
+        }
     }
 
     @Test fun returningFromReaderRefreshesOnlyOpenedBookAndPublishesProgress() {
@@ -1226,9 +1459,9 @@ class BookshelfViewModelTest {
         viewModel.openBook(second)
         viewModel.consumeOpenReaderEvent()
         repository.progressById = mapOf("second" to 0.65)
-        viewModel.onBookshelfVisible()
+        viewModel.onBookshelfVisible(setOf(second.metadata.id))
         assertEquals(listOf("second"), repository.singleBookRequests)
-        assertEquals(1, repository.loadRequests.size)
+        assertEquals(1, repository.loadCount)
         assertEquals(0.65, viewModel.uiState.value.bookProgressById.getValue("second"), 0.0)
         assertEquals(listOf("second"), viewModel.uiState.value.sections.first { it.isReading }.books.map { it.metadata.id })
     }
@@ -1246,7 +1479,7 @@ class BookshelfViewModelTest {
         val key = model.uiState.value.seriesCatalog.groups.single().key
         model.renameSeries(key, "Renamed")
         model.setSeriesVolume(first, "5")
-        assertEquals(2, repository.loadRequests.size)
+        assertEquals(2, repository.loadCount)
         fun orderedVolumes() = model.uiState.value.seriesCatalog.run {
             groups.single().books.map { byBookId.getValue(it.metadata.id).volumeLabel }
         }
@@ -1273,7 +1506,7 @@ class BookshelfViewModelTest {
         vm.renameBook(book, "Renamed")
         gate.complete(Unit)
         assertEquals(setOf("Renamed", "imported"), vm.uiState.value.bookEntries.map { it.displayTitle }.toSet())
-        assertEquals(3, repository.loadRequests.size)
+        assertEquals(3, repository.loadCount)
     }
 
     @Test fun editingLoadedBooksAndShelfOrderDoesNotReloadAThousandUnrelatedBooks() {
@@ -1288,7 +1521,7 @@ class BookshelfViewModelTest {
         vm.markUnread(books.first())
         vm.reorderShelves(listOf("A", "B"), listOf("B", "A"))
         vm.setShelfBookOrder(vm.uiState.value.shelves.first(), listOf("book-1"))
-        assertEquals(1, repository.loadRequests.size)
+        assertEquals(1, repository.loadCount)
         assertEquals(1, repository.remoteLoadRequests.size)
         val shelf = vm.uiState.value.shelves.first()
         assertEquals("B", shelf.name)
@@ -1316,7 +1549,7 @@ class BookshelfViewModelTest {
         assertFalse(model.uiState.value.seriesCatalog.groups.any { it.key == key })
         assertEquals(books.size, titles.size)
         assertTrue(model.uiState.value.seriesCatalog.parsedTitles.all { (name, parsed) -> titles[name] === parsed })
-        assertEquals(1, repository.loadRequests.size)
+        assertEquals(1, repository.loadCount)
         assertEquals(1, repository.remoteLoadRequests.size)
     }
 
@@ -1337,7 +1570,7 @@ class BookshelfViewModelTest {
         assertEquals(listOf(opened), viewModel.uiState.value.seriesCatalog.groups.single().books)
 
         repository.entries = emptyList()
-        viewModel.onBookshelfVisible()
+        viewModel.onBookshelfVisible(setOf(edited.metadata.id))
         assertEquals(BookSeriesCatalog(), viewModel.uiState.value.seriesCatalog)
     }
 
@@ -1348,7 +1581,7 @@ class BookshelfViewModelTest {
         viewModel.onBookshelfVisible()
         viewModel.openBook(entry)
         repository.entries = emptyList()
-        viewModel.onBookshelfVisible()
+        viewModel.onBookshelfVisible(setOf(entry.metadata.id))
         assertTrue(viewModel.uiState.value.bookEntries.isEmpty())
         assertEquals(listOf("book-a"), repository.singleBookRequests)
     }
@@ -1361,7 +1594,7 @@ class BookshelfViewModelTest {
         val viewModel = BookshelfViewModel(repository, testScope())
         viewModel.onBookshelfVisible()
         viewModel.openBook(entry)
-        viewModel.onBookshelfVisible()
+        viewModel.onBookshelfVisible(setOf(entry.metadata.id))
         remoteGate.complete(Unit)
         assertEquals(listOf(remote), viewModel.uiState.value.remoteBookEntries)
         assertEquals(1, repository.remoteLoadRequests.size)
@@ -1374,12 +1607,12 @@ class BookshelfViewModelTest {
         val viewModel = BookshelfViewModel(repository, testScope())
         viewModel.onBookshelfVisible()
         viewModel.openBook(entry)
-        viewModel.onBookshelfVisible()
+        viewModel.onBookshelfVisible(setOf(entry.metadata.id))
         viewModel.reloadBookEntries()
-        assertEquals(1, repository.loadRequests.size)
+        assertEquals(1, repository.loadCount)
         repository.progressById = mapOf("book-a" to 0.65)
         saveGate.complete(Unit)
-        assertEquals(2, repository.loadRequests.size)
+        assertEquals(2, repository.loadCount)
         assertEquals(0.65, viewModel.uiState.value.bookProgressById.getValue("book-a"), 0.0)
     }
 
@@ -1399,18 +1632,18 @@ class BookshelfViewModelTest {
         viewModel.consumeOpenReaderEvent()
         repository.progressById = mapOf("book-a" to 1.0, "book-b" to 0.2)
         repository.readingStateById = mapOf("book-a" to BookReadingState(canMarkRead = true, canMarkUnread = true))
-        viewModel.onBookshelfVisible()
+        viewModel.onBookshelfVisible(setOf(a.metadata.id))
         repository.openBookId = "book-b"
         viewModel.openBook(b)
         viewModel.consumeOpenReaderEvent()
         gate.complete(Unit)
         repository.progressById = mapOf("book-a" to 1.0, "book-b" to 0.5)
-        viewModel.onBookshelfVisible()
+        viewModel.onBookshelfVisible(setOf(b.metadata.id))
         assertEquals(0.5, viewModel.uiState.value.bookProgressById.getValue("book-b"), 0.0)
         assertEquals(1.0, viewModel.uiState.value.bookProgressById.getValue("book-a"), 0.0)
         assertTrue(viewModel.uiState.value.bookReadingStateById.getValue("book-a").canMarkUnread)
         assertEquals(listOf("book-b"), viewModel.uiState.value.sections.first { it.isReading }.books.map { it.metadata.id })
-        assertEquals(1, repository.loadRequests.size)
+        assertEquals(1, repository.loadCount)
     }
 
     @Test fun overlappingBookReturnsPublishBothProgressSnapshots() {
@@ -1422,18 +1655,18 @@ class BookshelfViewModelTest {
         val viewModel = BookshelfViewModel(repository, testScope())
         viewModel.onBookshelfVisible()
         viewModel.openBook(a)
-        viewModel.onBookshelfVisible()
+        viewModel.onBookshelfVisible(setOf(a.metadata.id))
         repository.openBookId = "book-b"
         viewModel.openBook(b)
         repository.singleBookLoadGate = bGate
         repository.progressById = mapOf("book-a" to 0.65, "book-b" to 0.5)
-        viewModel.onBookshelfVisible()
+        viewModel.onBookshelfVisible(setOf(b.metadata.id))
         bGate.complete(Unit)
         assertEquals(0.5, viewModel.uiState.value.bookProgressById.getValue("book-b"), 0.0)
         aGate.complete(Unit)
         assertEquals(0.65, viewModel.uiState.value.bookProgressById.getValue("book-a"), 0.0)
         assertEquals(0.5, viewModel.uiState.value.bookProgressById.getValue("book-b"), 0.0)
-        assertEquals(1, repository.loadRequests.size)
+        assertEquals(1, repository.loadCount)
     }
 
     @Test fun fullReloadWaitsForAllOverlappingReaderReturns() {
@@ -1453,20 +1686,20 @@ class BookshelfViewModelTest {
         val viewModel = BookshelfViewModel(repository, testScope())
         viewModel.onBookshelfVisible()
         viewModel.openBook(a)
-        viewModel.onBookshelfVisible()
+        viewModel.onBookshelfVisible(setOf(a.metadata.id))
         if (reloadBeforeSecondReturn) viewModel.reloadBookEntries()
         repository.openBookId = "book-b"
         viewModel.openBook(b)
         repository.singleBookLoadGate = bGate
-        viewModel.onBookshelfVisible()
+        viewModel.onBookshelfVisible(setOf(b.metadata.id))
         if (!reloadBeforeSecondReturn) viewModel.reloadBookEntries()
         repository.progressById = if (reloadBeforeSecondReturn) mapOf("book-a" to 0.65) else mapOf("book-b" to 0.5)
         (if (reloadBeforeSecondReturn) aGate else bGate).complete(Unit)
-        val loadCountBeforeBothSaved = repository.loadRequests.size
+        val loadCountBeforeBothSaved = repository.loadCount
         repository.progressById = mapOf("book-a" to 0.65, "book-b" to 0.5)
         (if (reloadBeforeSecondReturn) bGate else aGate).complete(Unit)
         assertEquals(1, loadCountBeforeBothSaved)
-        assertEquals(2, repository.loadRequests.size)
+        assertEquals(2, repository.loadCount)
         assertEquals(0.65, viewModel.uiState.value.bookProgressById.getValue("book-a"), 0.0)
         assertEquals(0.5, viewModel.uiState.value.bookProgressById.getValue("book-b"), 0.0)
     }
@@ -1479,15 +1712,15 @@ class BookshelfViewModelTest {
         viewModel.onBookshelfVisible()
         viewModel.openBook(a)
         repository.progressById = mapOf("book-a" to 0.65)
-        viewModel.onBookshelfVisible()
+        viewModel.onBookshelfVisible(setOf(a.metadata.id))
         repository.entries = listOf(a.copy(metadata = a.metadata.copy(lastAccess = 20.0)))
         viewModel.openBook(a)
         snapshotGate.complete(Unit)
         assertEquals(20.0, viewModel.uiState.value.bookEntries.single().metadata.lastAccess, 0.0)
         repository.progressById = mapOf("book-a" to 0.8)
-        viewModel.onBookshelfVisible()
+        viewModel.onBookshelfVisible(setOf(a.metadata.id))
         assertEquals(0.8, viewModel.uiState.value.bookProgressById.getValue("book-a"), 0.0)
-        assertEquals(1, repository.loadRequests.size)
+        assertEquals(1, repository.loadCount)
     }
 
     @Test fun olderLibraryLoadCannotUndoOpenedBookRecencyOrReturnedProgress() {
@@ -1507,7 +1740,7 @@ class BookshelfViewModelTest {
         repository.entries = listOf(first, second.copy(metadata = second.metadata.copy(lastAccess = 20.0)))
         viewModel.openBook(second)
         repository.progressById = mapOf("second" to 0.65)
-        viewModel.onBookshelfVisible()
+        viewModel.onBookshelfVisible(setOf(second.metadata.id))
         oldLoad.complete(Unit)
         assertEquals(listOf("second", "first"), viewModel.uiState.value.bookEntries.map { it.metadata.id })
         assertEquals(20.0, viewModel.uiState.value.bookEntries.first().metadata.lastAccess, 0.0)
@@ -1542,15 +1775,15 @@ class BookshelfViewModelTest {
             runCurrent()
             advanceTimeBy(2_000)
             runCurrent()
-            assertEquals(1, repository.loadRequests.size)
+            assertEquals(1, repository.loadCount)
             repository.entries = listOf(entry, added)
             repository.progressById = mapOf("book-a" to 0.65)
             storage.applyReaderState = null
-            viewModel.onBookshelfVisible()
+            viewModel.onBookshelfVisible(setOf(entry.metadata.id))
             runCurrent()
             assertEquals(0.65, viewModel.uiState.value.bookProgressById.getValue("book-a"), 0.0)
             assertEquals(listOf("book-a"), viewModel.uiState.value.bookEntries.map { it.metadata.id })
-            assertEquals(2, repository.loadRequests.size)
+            assertEquals(2, repository.loadCount)
             reloadGate.complete(Unit)
             runCurrent()
             assertEquals(setOf("book-a", "synced-book"), viewModel.uiState.value.bookEntries.map { it.metadata.id }.toSet())
@@ -1566,7 +1799,7 @@ class BookshelfViewModelTest {
         val viewModel = BookshelfViewModel(repository, testScope())
         viewModel.reloadBookEntries()
         assertEquals(listOf("A", "Z"), viewModel.uiState.value.bookEntries.map { it.metadata.id })
-        assertEquals(1, repository.loadRequests.size)
+        assertEquals(1, repository.loadCount)
     }
 
     @Test fun openingLoadedBookUpdatesCachedRecentOrderImmediately() {
@@ -1579,7 +1812,7 @@ class BookshelfViewModelTest {
         viewModel.openBook(second)
         assertEquals(listOf("second", "first"), viewModel.uiState.value.bookEntries.map { it.metadata.id })
         assertEquals(20.0, viewModel.uiState.value.bookEntries.first().metadata.lastAccess, 0.0)
-        assertEquals(1, repository.loadRequests.size)
+        assertEquals(1, repository.loadCount)
     }
 
     @Test
@@ -1598,7 +1831,7 @@ class BookshelfViewModelTest {
                 ) {
                     importedKeys += "content://books/first.epub"
                     firstImport.await()
-                    "first-book"
+                    bookEntry("first-book")
                 },
                 PendingBookImport(
                     importKey = "content://books/second.epub",
@@ -1606,7 +1839,7 @@ class BookshelfViewModelTest {
                 ) {
                     importedKeys += "content://books/second.epub"
                     secondImport.await()
-                    "second-book"
+                    bookEntry("second-book")
                 },
             ),
         )
@@ -1625,7 +1858,7 @@ class BookshelfViewModelTest {
         secondImport.complete(Unit)
 
         assertNull(viewModel.uiState.value.openReaderBookId)
-        assertEquals(listOf(BookSortOption.Recent), repository.loadRequests)
+        assertEquals(1, repository.loadCount)
         assertFalse(viewModel.uiState.value.isLoading)
         assertNull(viewModel.uiState.value.blockingProgressMessage.testString())
         assertNull(viewModel.uiState.value.errorMessage.testString())
@@ -1651,7 +1884,7 @@ class BookshelfViewModelTest {
                     displayName = "good.epub",
                 ) {
                     importedKeys += "good"
-                    "good-book"
+                    bookEntry("good-book")
                 },
             ),
         )
@@ -1659,7 +1892,7 @@ class BookshelfViewModelTest {
         assertEquals(listOf("bad", "good"), importedKeys)
         assertEquals("Failed to import:\nbad.epub\nbad epub", viewModel.uiState.value.errorMessage.testString())
         assertNull(viewModel.uiState.value.openReaderBookId)
-        assertEquals(listOf(BookSortOption.Recent), repository.loadRequests)
+        assertEquals(1, repository.loadCount)
         assertFalse(viewModel.uiState.value.isLoading)
         assertNull(viewModel.uiState.value.blockingProgressMessage.testString())
     }
@@ -1674,7 +1907,7 @@ class BookshelfViewModelTest {
         }
 
         assertEquals("No EPUB files found.", viewModel.uiState.value.errorMessage.testString())
-        assertEquals(emptyList<BookSortOption>(), repository.loadRequests)
+        assertEquals(0, repository.loadCount)
         assertFalse(viewModel.uiState.value.isLoading)
         assertNull(viewModel.uiState.value.blockingProgressMessage.testString())
     }
@@ -1692,23 +1925,97 @@ class BookshelfViewModelTest {
                     displayName = "Series/first.epub",
                 ) {
                     importedKeys += "first"
-                    "first-book"
+                    bookEntry("first-book")
                 },
                 PendingBookImport(
                     importKey = "content://books/folder/second.epub",
                     displayName = "Series/second.epub",
                 ) {
                     importedKeys += "second"
-                    "second-book"
+                    bookEntry("second-book")
                 },
             )
         }
 
         assertEquals(listOf("first", "second"), importedKeys)
-        assertEquals(listOf(BookSortOption.Recent), repository.loadRequests)
+        assertEquals(1, repository.loadCount)
         assertFalse(viewModel.uiState.value.isLoading)
         assertNull(viewModel.uiState.value.blockingProgressMessage.testString())
         assertNull(viewModel.uiState.value.errorMessage.testString())
+    }
+
+    @Test fun deletionKeepsTheLoadedShelfUntilTheWriteCompletes() {
+        val entry = bookEntry("delete")
+        val gate = CompletableDeferred<Unit>()
+        val repository = FakeBookshelfRepository(entries = listOf(entry), localDeleteGate = gate)
+        val vm = BookshelfViewModel(repository, testScope())
+        vm.reloadBookEntries()
+        vm.deleteBook(entry)
+        assertFalse(vm.uiState.value.isLoading)
+        assertEquals(listOf(entry), vm.uiState.value.bookEntries)
+        assertEquals(UiText.Resource(R.string.bookshelf_deleting), vm.uiState.value.blockingProgressMessage)
+        gate.complete(Unit)
+        assertNull(vm.uiState.value.blockingProgressMessage)
+        assertTrue(vm.uiState.value.bookEntries.isEmpty())
+        assertEquals(1, repository.loadCount)
+    }
+
+    @Test fun batchImportUpdatesNewAndExistingEntriesOnceAndKeepsUnrelatedBooks() {
+        val other = bookEntry("Other")
+        val cloud = bookEntry("Series 1")
+        val added = bookEntry("Series 2")
+        val local = cloud.copy(metadata = cloud.metadata.copy(epub = "book.epub",
+            shelves = mapOf("Custom" to Timestamped(100, true))))
+        val cover = BookCoverSource("cover.jpg", "v2")
+        val repository = FakeBookshelfRepository(
+            entries = listOf(other, cloud),
+            settings = BookshelfSettings(sortOption = BookSortOption.Title, sortReversed = true),
+            shelves = listOf(BookShelf("Custom", emptyList())),
+            progressById = mapOf("Other" to 0.3, "Series 1" to 0.7),
+        )
+        val vm = BookshelfViewModel(repository, testScope())
+        vm.reloadBookEntries()
+        repository.entries = listOf(other, local, added)
+        repository.coverSourcesById = mapOf("Series 1" to cover)
+        vm.importBooks(listOf(local, added, added).map { book -> PendingBookImport(book.displayTitle) { book } })
+        val state = vm.uiState.value
+        assertEquals(listOf(added, local, other), state.bookEntries)
+        assertEquals(listOf("Series 1"), state.shelves.single().bookIds)
+        assertEquals(cover, state.coverSourcesById["Series 1"])
+        assertEquals(0.3, state.bookProgressById.getValue("Other"), 0.0)
+        assertEquals(0.7, state.bookProgressById.getValue("Series 1"), 0.0)
+        assertEquals(listOf(local, added), state.seriesCatalog.groups.single().books)
+        assertEquals(listOf("Series 1", "Series 2"), repository.singleBookRequests)
+        assertEquals(1, repository.loadCount)
+    }
+
+    @Test fun externalRefreshDuringImportSnapshotWinsOverTheLocalResult() {
+        val gate = CompletableDeferred<Unit>()
+        val book = bookEntry("imported")
+        val repository = FakeBookshelfRepository(singleBookSnapshotGate = gate)
+        val vm = BookshelfViewModel(repository, testScope())
+        vm.reloadBookEntries()
+        repository.entries = listOf(book)
+        vm.importBook("file") { book }
+        assertEquals(listOf("imported"), repository.singleBookRequests)
+        repository.entries = listOf(bookEntry("remote replacement"))
+        vm.reloadBookEntries()
+        gate.complete(Unit)
+        assertEquals(2, repository.loadCount)
+        assertEquals(repository.entries, vm.uiState.value.bookEntries)
+        assertNull(vm.uiState.value.blockingProgressMessage)
+    }
+
+    @Test fun reimportWithNewIdentityInTheSameDirectoryFallsBackToDiscovery() {
+        val old = bookEntry("old")
+        val replacement = old.copy(metadata = old.metadata.copy(id = "new"))
+        val repository = FakeBookshelfRepository(entries = listOf(old))
+        val vm = BookshelfViewModel(repository, testScope())
+        vm.reloadBookEntries()
+        repository.entries = listOf(replacement)
+        vm.importBook("file") { replacement }
+        assertEquals(listOf(replacement), vm.uiState.value.bookEntries)
+        assertEquals(2, repository.loadCount)
     }
 
     @Test
@@ -1729,7 +2036,7 @@ class BookshelfViewModelTest {
         assertEquals(listOf(unrelated), viewModel.uiState.value.bookEntries)
         assertEquals(listOf(BookShelf("Custom", listOf("book-b"))), viewModel.uiState.value.shelves)
         assertEquals(mapOf("book-b" to 0.7), viewModel.uiState.value.bookProgressById)
-        assertEquals(1, repository.loadRequests.size)
+        assertEquals(1, repository.loadCount)
     }
 
     @Test
@@ -1744,7 +2051,7 @@ class BookshelfViewModelTest {
         assertEquals(listOf("book-a"), repository.singleBookRequests)
         assertNull(viewModel.uiState.value.bookEntries.single { it.metadata.id == "book-a" }.metadata.epub)
         assertTrue(viewModel.uiState.value.canDeleteLocalBookIds.isEmpty())
-        assertEquals(1, repository.loadRequests.size)
+        assertEquals(1, repository.loadCount)
     }
 
     @Test
@@ -1763,7 +2070,7 @@ class BookshelfViewModelTest {
 
         assertEquals("book-a.epub", viewModel.uiState.value.bookEntries.single { it.metadata.id == "book-a" }.metadata.epub)
         assertEquals(listOf("book-a"), repository.singleBookRequests)
-        assertEquals(1, repository.loadRequests.size)
+        assertEquals(1, repository.loadCount)
     }
 
     @Test
@@ -1780,7 +2087,7 @@ class BookshelfViewModelTest {
         assertEquals(setOf("a", "c"), repository.deletedEntries.map { it.metadata.id }.toSet())
         assertEquals(setOf("b", "d"), viewModel.uiState.value.bookEntries.map { it.metadata.id }.toSet())
         assertFalse(viewModel.uiState.value.isSelecting)
-        assertEquals(1, repository.loadRequests.size)
+        assertEquals(1, repository.loadCount)
     }
 
     @Test
@@ -1960,7 +2267,7 @@ class BookshelfViewModelTest {
         assertEquals(emptySet<String>(), viewModel.uiState.value.selectedBookIds)
         assertEquals(listOf(BookShelf("New Shelf", listOf("book-a", "book-b"))), viewModel.uiState.value.shelves)
         assertTrue(viewModel.uiState.value.bookEntries.all { it.metadata.shelves?.get("New Shelf")?.value == true })
-        assertEquals(1, repository.loadRequests.size)
+        assertEquals(1, repository.loadCount)
         assertEquals(true, viewModel.uiState.value.shelfExpansionState[CustomShelvesCollapseKey])
         assertEquals(
             ShelfCreationMoveStatus.Succeeded(shelfName = "New Shelf", bookCount = 2),
@@ -2101,7 +2408,7 @@ class BookshelfViewModelTest {
         assertEquals(listOf("Manga"), repository.createdShelves)
         assertEquals(listOf("Manga"), repository.deletedShelves)
         assertTrue(viewModel.uiState.value.shelves.isEmpty())
-        assertEquals(listOf(BookSortOption.Recent), repository.loadRequests)
+        assertEquals(1, repository.loadCount)
     }
 
     @Test
@@ -2120,7 +2427,7 @@ class BookshelfViewModelTest {
         assertEquals(listOf(listOf("Manga", "Novels") to listOf("Novels", "Manga")), repository.reorderedShelves)
         assertEquals(listOf(shelves[1], shelves[0]), viewModel.uiState.value.shelves)
         assertNull(viewModel.uiState.value.pendingShelfOrder)
-        assertEquals(listOf(BookSortOption.Recent), repository.loadRequests)
+        assertEquals(1, repository.loadCount)
     }
 
     @Test
@@ -2137,7 +2444,7 @@ class BookshelfViewModelTest {
 
         assertTrue(viewModel.uiState.value.pendingBookOrders.isEmpty())
         assertEquals(listOf(shelf), viewModel.uiState.value.shelves)
-        assertEquals(1, repository.loadRequests.size)
+        assertEquals(1, repository.loadCount)
         assertEquals(UiText.Resource(R.string.bookshelf_order_changed), viewModel.uiState.value.errorMessage)
     }
 
@@ -2171,7 +2478,7 @@ class BookshelfViewModelTest {
         assertEquals(false, memberships["Manga"]?.value)
         assertEquals(true, memberships["Novels"]?.value)
         assertTrue(repository.singleBookRequests.isEmpty())
-        assertEquals(listOf(BookSortOption.Recent), repository.loadRequests)
+        assertEquals(1, repository.loadCount)
     }
 
     @Test
@@ -2326,7 +2633,7 @@ class BookshelfViewModelTest {
         viewModel.renameBook(entry, "  Custom Title  ")
 
         assertEquals(listOf(entry to "Custom Title"), repository.renamedBooks)
-        assertEquals(listOf(BookSortOption.Recent), repository.loadRequests)
+        assertEquals(1, repository.loadCount)
     }
 
     @Test
@@ -2349,7 +2656,7 @@ class BookshelfViewModelTest {
         viewModel.setBookProfile(entry, "english")
 
         assertEquals(listOf(entry to "english"), repository.profiledBooks)
-        assertEquals(listOf(BookSortOption.Recent), repository.loadRequests)
+        assertEquals(1, repository.loadCount)
     }
 
     @Test
@@ -2385,7 +2692,7 @@ class BookshelfViewModelTest {
         )
         val viewModel = BookshelfViewModel(repository, testScope())
         viewModel.reloadBookEntries()
-        repository.loadRequests.clear()
+        repository.loadCount = 0
 
         viewModel.syncBook(
             entry = entry,
@@ -2401,7 +2708,7 @@ class BookshelfViewModelTest {
 
         continueSync.complete(Unit)
 
-        assertTrue(repository.loadRequests.isEmpty())
+        assertEquals(0, repository.loadCount)
         assertTrue(repository.progressLoadRequests.isEmpty())
         assertNull(viewModel.uiState.value.blockingProgressMessage.testString())
     }
@@ -2417,7 +2724,7 @@ class BookshelfViewModelTest {
         )
         val viewModel = BookshelfViewModel(repository, testScope())
         viewModel.reloadBookEntries()
-        repository.loadRequests.clear()
+        repository.loadCount = 0
         repository.progressById = mapOf("book-a" to 0.75)
         repository.readingStateById = mapOf("book-a" to BookReadingState(canMarkUnread = true))
 
@@ -2431,7 +2738,7 @@ class BookshelfViewModelTest {
 
         assertEquals(0.75, viewModel.uiState.value.bookProgressById.getValue("book-a"), 0.0)
         assertTrue(viewModel.uiState.value.bookReadingStateById.getValue("book-a").canMarkUnread)
-        assertTrue(repository.loadRequests.isEmpty())
+        assertEquals(0, repository.loadCount)
         assertEquals(listOf(listOf("book-a")), repository.progressLoadRequests)
         assertEquals(
             listOf(entry),
@@ -2545,7 +2852,6 @@ class BookshelfViewModelTest {
         var openBookId: String = "book-a",
         var syncLibraryError: Throwable? = null,
         var downloadBookOperation: (suspend (BookEntry, (Double) -> Unit) -> Unit)? = null,
-        var importBookId: String = "imported-book",
         var shelves: List<BookShelf> = emptyList(),
         var coverSourcesById: Map<String, BookCoverSource> = emptyMap(),
         var settings: BookshelfSettings = BookshelfSettings(),
@@ -2555,8 +2861,10 @@ class BookshelfViewModelTest {
         var remoteLoadGate: CompletableDeferred<Unit>? = null,
         var remoteLoadError: Throwable? = null,
         val remoteImportError: Throwable? = null,
+        var remoteImport: suspend () -> Unit = {},
         val remoteDeleteError: Throwable? = null,
         val localDeleteError: Throwable? = null,
+        val localDeleteGate: CompletableDeferred<Unit>? = null,
         val canDeleteLocalBookIds: Set<String> = emptySet(),
         val localUpdateError: Throwable? = null,
         var unreadFailureId: String? = null,
@@ -2564,7 +2872,6 @@ class BookshelfViewModelTest {
         val remoteImportGate: CompletableDeferred<Unit>? = null,
         val remoteDeleteGate: CompletableDeferred<Unit>? = null,
         val remoteImportProgress: List<Double> = emptyList(),
-        val migrationProgressEvents: List<LegacyBookMigrationProgress> = emptyList(),
         val syncGate: CompletableDeferred<Unit>? = null,
         val syncResult: SyncResult? = null,
         val progressLoadGate: CompletableDeferred<Unit>? = null,
@@ -2578,6 +2885,8 @@ class BookshelfViewModelTest {
         val bookReorderGate: CompletableDeferred<Boolean>? = null,
         private val loadPlans: ArrayDeque<LoadPlan> = ArrayDeque(),
     ) : BookshelfRepository {
+        override val remoteBooksRevision = kotlinx.coroutines.flow.MutableStateFlow(0L)
+
         data class LoadPlan(
             val gate: CompletableDeferred<Unit>?,
             val entries: List<BookEntry>,
@@ -2585,7 +2894,7 @@ class BookshelfViewModelTest {
         )
 
         val singleBookRequests = mutableListOf<String>()
-        val loadRequests = mutableListOf<BookSortOption>()
+        var loadCount = 0
         val progressLoadRequests = mutableListOf<List<String>>()
         val remoteLoadRequests = mutableListOf<List<String>>()
         val deletedEntries = mutableListOf<BookEntry>()
@@ -2608,13 +2917,10 @@ class BookshelfViewModelTest {
         val profiledBooks = mutableListOf<Pair<BookEntry, String?>>()
 
         override suspend fun loadBooks(
-            sortOption: BookSortOption,
-            onLegacyBookMigrationProgress: (LegacyBookMigrationProgress) -> Unit,
             resolveSeries: (List<BookEntry>, SeriesLibrary) -> BookSeriesCatalog,
         ): BookshelfLoadResult {
             localLoadError?.let { throw it }
-            loadRequests += sortOption
-            migrationProgressEvents.forEach(onLegacyBookMigrationProgress)
+            loadCount++
             val plan = loadPlans.removeFirstOrNull()
             val savedSeries = seriesLibrary
             plan?.gate?.await()
@@ -2678,7 +2984,7 @@ class BookshelfViewModelTest {
             downloadBookOperation?.invoke(entry, onProgress)
         }
 
-        override suspend fun importBook(uri: android.net.Uri, targetShelf: String?): String = importBookId
+        override suspend fun importBook(uri: android.net.Uri, targetShelf: String?): BookEntry = error("Use a fixture import")
 
         override suspend fun exportBook(entry: BookEntry, uri: android.net.Uri) {
             exportedBooks += entry
@@ -2689,12 +2995,12 @@ class BookshelfViewModelTest {
             syncStats: Boolean,
             syncAudioBook: Boolean,
             onProgress: (Double) -> Unit,
-        ): String {
+        ) {
             importedRemoteEntries += ImportedRemoteBook(entry, syncStats, syncAudioBook)
             remoteImportProgress.forEach(onProgress)
             remoteImportGate?.await()
             remoteImportError?.let { throw it }
-            return importBookId
+            remoteImport()
         }
 
         override suspend fun deleteLocalBook(entry: BookEntry) {
@@ -2703,6 +3009,7 @@ class BookshelfViewModelTest {
         }
 
         override suspend fun deleteBook(entry: BookEntry) {
+            localDeleteGate?.await()
             localDeleteError?.let { throw it }
             deletedEntries += entry
             entries -= entry
@@ -2847,8 +3154,6 @@ class BookshelfViewModelTest {
             return updated
         }
 
-        override suspend fun rebuildLookupQuery() = Unit
-
         override suspend fun syncBook(
             entry: BookEntry,
             direction: SyncDirection?,
@@ -2870,7 +3175,6 @@ private fun UiText?.testString(): String? =
         is UiText.Resource -> when (id) {
             R.string.bookshelf_importing_named_format -> "Importing ${args[0]}..."
             R.string.bookshelf_importing_progress_format -> "Importing ${args[0]} / ${args[1]}..."
-            R.string.bookshelf_legacy_migration_progress_format -> "Preparing older books ${args[0]} / ${args[1]}..."
             R.string.bookshelf_import_failed -> "Failed to import EPUB."
             R.string.bookshelf_update_failed -> "Could not update the bookshelf."
             R.string.bookshelf_import_failed_list_format -> "Failed to import:\n${(args[0] as? UiText)?.testString() ?: args[0]}"

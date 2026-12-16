@@ -8,11 +8,8 @@ import java.io.FileOutputStream
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.time.Instant
-import java.util.zip.CRC32
-import java.util.zip.ZipEntry
 import java.util.UUID
 import java.util.zip.ZipFile
-import java.util.zip.ZipOutputStream
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CoroutineDispatcher
@@ -59,6 +56,7 @@ class BookRepository private constructor(
     private val clock: BookClock,
     internal val statisticsStore: BookStatisticsStore,
     internal val workRegistry: BookWorkRegistry,
+    parser: EpubBookParser,
 ) : ReaderRouteBookRepository, SasayakiSidecarRepository {
     @Inject
     constructor(
@@ -66,6 +64,7 @@ class BookRepository private constructor(
         @IoDispatcher ioDispatcher: CoroutineDispatcher,
         statisticsStore: BookStatisticsStore,
         workRegistry: BookWorkRegistry,
+        parser: EpubBookParser = EpubBookParser(),
     ) : this(
         filesDir = filesDir,
         ioDispatcher = ioDispatcher,
@@ -74,6 +73,7 @@ class BookRepository private constructor(
         clock = SystemBookClock,
         statisticsStore = statisticsStore,
         workRegistry = workRegistry,
+        parser = parser,
     )
 
     constructor(
@@ -82,15 +82,15 @@ class BookRepository private constructor(
         workRegistry: BookWorkRegistry = BookWorkRegistry(),
     ) : this(filesDir, ioDispatcher, BookStatisticsStore(filesDir, ioDispatcher), workRegistry)
 
-    private val archiveExtractor = EpubArchiveExtractor()
-    private val importDataSource = BookImportDataSource(filesDir, fileDataSource, ioDispatcher = ioDispatcher, sidecarDataSource = sidecarDataSource)
+    private val importDataSource = BookImportDataSource(filesDir, fileDataSource, parser, ioDispatcher = ioDispatcher, sidecarDataSource = sidecarDataSource)
     private val pendingReaderSaves = mutableMapOf<File, MutableSet<Job>>()
+    // Only discovered or imported roots, never metadata. A restore or sync can reuse the same path.
+    // Protected by storageLock and rebuilt on every full discovery.
+    private val knownBookRoots = mutableMapOf<String, File>()
 
     internal val storageLock get() = statisticsStore.storageLock
     var onBookChange: (suspend (String, moe.antimony.hoshi.features.sync.SyncFileType?) -> Unit)? = null
     internal var onShelvesChange: (suspend (ShelfChange) -> Unit)? = null
-
-    val currentBookFile: File get() = fileDataSource.currentBookFile
 
     internal suspend fun migrateCacheGroups(cacheDirectory: File, completionMarker: File) = withContext(ioDispatcher) {
         try {
@@ -108,59 +108,49 @@ class BookRepository private constructor(
 
     suspend fun loadAllBooks(): List<File> = fileDataSource.loadAllBooks()
 
-    suspend fun loadBookEntries(
-        sortOption: BookSortOption = BookSortOption.Recent,
-        onLegacyBookMigrationProgress: (LegacyBookMigrationProgress) -> Unit = {},
-    ): List<BookEntry> {
-        loadShelfList()
-        val idReplacements = linkedMapOf<String, String>()
-        val roots = loadAllBooks()
-        val legacyRoots = withContext(ioDispatcher) {
-            roots.filterTo(mutableSetOf()) { root ->
-                root.resolve("META-INF/container.xml").isFile && loadMetadata(root).let { metadata ->
-                    metadata?.epubRemoved != true && metadata?.epub.isNullOrBlank()
-                }
+    suspend fun loadBookEntries(): List<BookEntry> {
+        val entries = discoverBookEntries()
+        return withContext(ioDispatcher) { entries.sortedBooks(BookSortOption.Recent, sortReversed = false) }
+    }
+
+    // The shelf applies its confirmed sort and direction once, when it publishes this snapshot.
+    internal suspend fun discoverBookEntries(): List<BookEntry> {
+        val roots = discoverRoots()
+        return withContext(ioDispatcher) {
+            val entries = roots.mapNotNull { root -> discoverEntry(root) }
+            storageLock.withLock {
+                knownBookRoots.clear()
+                entries.forEach { knownBookRoots.putIfAbsent(it.metadata.id, it.root) }
             }
-        }
-        var legacyMigrationCurrent = 0
-        val entries = roots
-            .mapNotNull { root ->
-                if (root in legacyRoots) {
-                    legacyMigrationCurrent += 1
-                    onLegacyBookMigrationProgress(
-                        LegacyBookMigrationProgress(
-                            current = legacyMigrationCurrent,
-                            total = legacyRoots.size,
-                        ),
-                    )
-                }
-                val migration = migrateLegacyBookForIosBackupCompatibility(root) ?: return@mapNotNull null
-                if (migration.oldId != migration.metadata.id) {
-                    idReplacements[migration.oldId] = migration.metadata.id
-                }
-                BookEntry(root = root, metadata = migration.metadata)
-            }
-        if (idReplacements.isNotEmpty()) {
-            replaceShelfBookIds(idReplacements)
-        }
-        return when (sortOption) {
-            BookSortOption.Recent -> entries.sortedByDescending { it.metadata.lastAccess }
-            BookSortOption.Title -> entries.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.displayTitle })
+            entries
         }
     }
 
     override suspend fun loadBookEntry(bookId: String): BookEntry? {
-        loadShelfList()
-        for (root in loadAllBooks()) {
-            val migration = migrateLegacyBookForIosBackupCompatibility(root) ?: continue
-            if (migration.oldId != migration.metadata.id) {
-                replaceShelfBookIds(mapOf(migration.oldId to migration.metadata.id))
-            }
-            if (migration.metadata.id == bookId || migration.oldId == bookId) {
-                return BookEntry(root = root, metadata = migration.metadata)
-            }
+        val known = storageLock.withLock { knownBookRoots[bookId] }
+        if (known != null) {
+            withContext(ioDispatcher) { discoverEntry(known, bookId) }?.let { return it }
+            storageLock.withLock { knownBookRoots.remove(bookId, known) }
         }
-        return null
+        val roots = discoverRoots()
+        return withContext(ioDispatcher) {
+            val entry = roots.firstNotNullOfOrNull { discoverEntry(it, bookId) } ?: return@withContext null
+            storageLock.withLock { knownBookRoots[bookId] = entry.root }
+            entry
+        }
+    }
+
+    private suspend fun discoverRoots(): List<File> {
+        discoverShelfList()
+        return loadAllBooks()
+    }
+
+    // A sync or restore can replace a directory after enumeration. Only published metadata identifies a book.
+    private suspend fun discoverEntry(root: File, bookId: String? = null): BookEntry? = storageLock.withLock {
+        if (!root.isDirectory) return@withLock null
+        val metadata = discoverBook { loadMetadata(root) } ?: return@withLock null
+        if (bookId != null && metadata.id != bookId) return@withLock null
+        BookEntry(root, resolveMissingAuthor(root, metadata))
     }
 
     suspend fun createBookDirectory(folder: String = UUID.randomUUID().toString()): File =
@@ -180,7 +170,7 @@ class BookRepository private constructor(
 
     internal suspend fun isIncompleteTtuImportDestination(entry: BookEntry): Boolean = withContext(ioDispatcher) {
         val (root, metadata) = entry
-        // Bookshelf discovery can have persisted fallback metadata for a partial import.
+        // A TTU retry may encounter a placeholder left by an interrupted import.
         val fallback = BookMetadata(
             id = metadata.id,
             folder = root.name,
@@ -189,9 +179,12 @@ class BookRepository private constructor(
         )
         if (metadata != fallback || root.resolve("META-INF/container.xml").isFile) return@withContext false
 
-        val epub = epubFile(entry) ?: return@withContext true
+        // Only TTU recovery probes the staged filename, to avoid replacing a readable archive.
+        val stagedEpub = root.resolve("${root.name}.epub")
+        if (Files.isSymbolicLink(stagedEpub.toPath())) return@withContext false
+        if (!stagedEpub.isFile) return@withContext true
         try {
-            readPackedEpubAuthor(epub)
+            readPackedEpubAuthor(stagedEpub)
             false
         } catch (_: EpubException) {
             true
@@ -240,6 +233,11 @@ class BookRepository private constructor(
         )
         val changed = old != null && (old.displayTitle != updated.displayTitle || old.author != updated.author)
         sidecarDataSource.saveMetadata(bookRoot, updated)
+        if (old?.id != updated.id || old.displayTitle != updated.displayTitle ||
+            old.cover != updated.cover || old.epubRemoved != updated.epubRemoved
+        ) {
+            statisticsStore.invalidateSnapshot()
+        }
         if (changed || old?.completed != completed || old?.shelves != metadata.shelves || old?.characterCount != metadata.characterCount) onBookChange?.invoke(bookRoot.name.syncKey(), null)
     }
 
@@ -275,15 +273,8 @@ class BookRepository private constructor(
         epub.inputStream().use { input -> input.copyTo(output) }
     }
 
-    suspend fun metadataCoverPath(bookRoot: File, coverHref: String?): String? =
-        fileDataSource.metadataCoverPath(bookRoot, coverHref)
-
     suspend fun metadataCoverPath(bookRoot: File, parsedBook: EpubBook): String? =
-        metadataCoverPath(bookRoot, parsedBook.coverHref)
-            ?: fileDataSource.writeCoverResource(bookRoot, parsedBook)
-
-    internal suspend fun restoreImportedCover(root: File, parsedBook: EpubBook, previous: BookMetadata): String? =
-        fileDataSource.writeCoverResource(root, parsedBook) ?: previous.cover
+        fileDataSource.writeCoverResource(bookRoot, parsedBook)
 
     override suspend fun updateOpenedMetadata(entry: BookEntry, parsedBook: EpubBook): BookEntry = storageLock.withLock {
         entry.requireCurrentEpub(loadMetadata(entry.root))
@@ -318,6 +309,7 @@ class BookRepository private constructor(
                     try {
                         sidecarDataSource.saveMetadata(bookRoot, metadata.copy(cover = cover))
                         onBookChange?.invoke(bookRoot.name.syncKey(), SyncFileType.cover)
+                        statisticsStore.invalidateSnapshot()
                     } catch (error: Exception) {
                         try {
                             sidecarDataSource.saveMetadata(bookRoot, metadata)
@@ -341,18 +333,18 @@ class BookRepository private constructor(
         bookRoot: File,
         releasePersistedSasayakiAudioUri: (String) -> Unit = {},
     ): Unit = workRegistry.delete(bookRoot) {
-        val removedId = loadMetadata(bookRoot)?.id ?: bookRoot.name
         statisticsStore.archiveAndDelete(bookRoot) {
             loadSasayakiPlayback(bookRoot)?.audioUri?.let { uri ->
                 runCatching { releasePersistedSasayakiAudioUri(uri) }
             }
             fileDataSource.deleteBook(bookRoot)
+            knownBookRoots.values.remove(bookRoot)
         }
-        updateShelves { shelves ->
-            shelves.map { shelf -> shelf.copy(bookIds = shelf.bookIds.filterNot { it == removedId }) }
-        }
-        Unit
     }
+
+    // Readable books can be listed while an incomplete shelf conversion waits for repair.
+    private suspend fun discoverShelfList(): Map<String, Timestamped<Int?>> =
+        sidecarDataSource.loadShelfList(fileDataSource.booksDirectory, allowPartialMigration = true)
 
     suspend fun loadShelfList(): Map<String, Timestamped<Int?>> =
         sidecarDataSource.loadShelfList(fileDataSource.booksDirectory)
@@ -369,13 +361,13 @@ class BookRepository private constructor(
     internal suspend fun loadShelfOrders(): Map<String, Timestamped<List<String>?>> =
         sidecarDataSource.loadShelfOrders(fileDataSource.booksDirectory)
 
-    /** Reuse the snapshot from [loadBookEntries], which has already migrated legacy shelves. */
+    /** Reuse the readable membership snapshot from [loadBookEntries]. */
     suspend fun loadShelves(entries: List<BookEntry>): List<BookShelf> =
-        resolveShelves(loadShelfList(), entries.map { it.metadata })
+        resolveShelves(discoverShelfList(), entries.map { it.metadata })
 
     suspend fun loadShelves(): List<BookShelf> {
-        val list = loadShelfList()
-        val books = loadAllBooks().mapNotNull { loadMetadata(it) }
+        val list = discoverShelfList()
+        val books = loadAllBooks().mapNotNull { root -> discoverBook { loadMetadata(root) } }
         return resolveShelves(list, books)
     }
 
@@ -401,7 +393,12 @@ class BookRepository private constructor(
         }
 
     /** A missing destination leaves a valid import in the library and is reported by the caller. */
-    internal suspend fun saveImportedMetadata(root: File, metadata: BookMetadata, targetShelf: String?): Boolean = storageLock.withLock {
+    internal suspend fun saveImportedMetadata(
+        root: File,
+        metadata: BookMetadata,
+        targetShelf: String?,
+        finishImport: suspend (BookMetadata) -> Unit = {},
+    ): Boolean = storageLock.withLock {
         val target = targetShelf?.syncKey()
         val storedName = target?.let { key ->
             loadShelfList().entries.firstOrNull { it.value.value != null && it.key.syncKey() == key }?.key
@@ -416,7 +413,11 @@ class BookRepository private constructor(
             if (result[name]?.value != true) result[name] = Timestamped(now, true)
             result
         } ?: memberships
-        saveMetadata(root, metadata.copy(shelves = updated))
+        val saved = metadata.copy(shelves = updated)
+        saveMetadata(root, saved)
+        finishImport(saved)
+        // Only publish a hint once book info and sync registration have succeeded.
+        knownBookRoots[metadata.id] = root
         targetShelf == null || storedName != null
     }
 
@@ -553,14 +554,6 @@ class BookRepository private constructor(
         this[name] = Timestamped(maxOf(now, previous.coerceAtMost(Long.MAX_VALUE - 1) + 1), order)
     }
 
-    private suspend fun replaceShelfBookIds(idReplacements: Map<String, String>) {
-        updateShelves { shelves ->
-            shelves.map { shelf ->
-                shelf.copy(bookIds = shelf.bookIds.map { idReplacements[it] ?: it })
-            }
-        }
-    }
-
     override suspend fun loadBookmark(bookRoot: File): Bookmark? =
         sidecarDataSource.loadBookmark(bookRoot)
 
@@ -659,13 +652,6 @@ class BookRepository private constructor(
     suspend fun applySasayakiPlayback(bookRoot: File, playback: SasayakiPlaybackData) =
         sidecarDataSource.saveSasayakiPlayback(bookRoot, playback)
 
-    suspend fun loadReadingProgress(bookRoot: File): Double {
-        val total = loadBookInfo(bookRoot)?.characterCount ?: loadMetadata(bookRoot)?.characterCount ?: return 0.0
-        if (total <= 0) return 0.0
-        val current = loadBookmark(bookRoot)?.characterCount ?: return 0.0
-        return current.toDouble().div(total.toDouble()).coerceIn(0.0, 1.0)
-    }
-
     suspend fun loadReadingState(bookRoot: File): BookReadingState = loadReadingState(bookRoot, null)
 
     internal suspend fun loadReadingState(bookRoot: File, counts: BookInfoCountCache?): BookReadingState = withContext(ioDispatcher) {
@@ -714,10 +700,13 @@ class BookRepository private constructor(
         }
     }
 
-    internal suspend fun awaitReaderSaves(bookRoot: File) {
-        val key = bookRoot.canonicalFile
+    internal suspend fun awaitReaderSaves(bookRoot: File? = null) {
+        val key = bookRoot?.canonicalFile
         while (true) {
-            val jobs = synchronized(pendingReaderSaves) { pendingReaderSaves[key]?.toList().orEmpty() }
+            val jobs = synchronized(pendingReaderSaves) {
+                if (key == null) pendingReaderSaves.values.flatten()
+                else pendingReaderSaves[key]?.toList().orEmpty()
+            }
             if (jobs.isEmpty()) return
             jobs.joinAll()
         }
@@ -773,37 +762,10 @@ class BookRepository private constructor(
 
     override fun currentAppleReferenceDateSeconds(): Double = clock.currentAppleReferenceDateSeconds()
 
-    suspend fun importBook(contentResolver: ContentResolver, uri: Uri, onImported: suspend (File, File) -> Unit = { _, _ -> }): File =
+    suspend fun importBook(contentResolver: ContentResolver, uri: Uri, onImported: suspend (File, File, EpubBook) -> Unit): File =
         importDataSource.importBook(contentResolver, uri, onImported)
 
-    private suspend fun File.fallbackMetadata(): BookMetadata = withContext(ioDispatcher) {
-        BookMetadata(
-            id = name,
-            title = null,
-            cover = null,
-            folder = name,
-            lastAccess = (lastModified().toDouble() / 1000.0) - APPLE_REFERENCE_EPOCH_SECONDS,
-        )
-    }
-
-    private suspend fun migrateLegacyBookForIosBackupCompatibility(root: File): LegacyBookMigration? = withContext(ioDispatcher) {
-        storageLock.withLock {
-            // Enumeration can outlive a sync deletion. Keep this check and all migration
-            // writes in the deletion transaction's lock so a stale load cannot revive it.
-            if (!root.isDirectory) return@withLock null
-            val currentMetadata = loadMetadata(root)
-            val oldId = currentMetadata?.id ?: root.name
-            val baseMetadata = currentMetadata ?: root.fallbackMetadata()
-            val iosMetadata = baseMetadata.withIosBackupCompatibleFields(root)
-            if (iosMetadata != currentMetadata) {
-                saveMetadata(root, iosMetadata)
-            }
-            val packedMetadata = migrateLegacyExtractedBookToPackedEpub(root, iosMetadata)
-            LegacyBookMigration(oldId = oldId, metadata = recoverLegacyAuthor(root, packedMetadata))
-        }
-    }
-
-    private suspend fun recoverLegacyAuthor(root: File, metadata: BookMetadata): BookMetadata {
+    private suspend fun resolveMissingAuthor(root: File, metadata: BookMetadata): BookMetadata {
         if (metadata.epubAuthorChecked || !metadata.author.isNullOrBlank()) return metadata
         val epub = epubFile(root, metadata) ?: return metadata
         val author = try {
@@ -816,117 +778,7 @@ class BookRepository private constructor(
         sidecarDataSource.saveMetadata(root, updated)
         return updated
     }
-
-    // Legacy migration for Android builds that predate iOS-compatible Books backup.
-    // Once supported users have upgraded through this path, remove this function and
-    // the associated legacy migration tests; normal writes already produce this shape.
-    private suspend fun BookMetadata.withIosBackupCompatibleFields(root: File): BookMetadata {
-        val migratedId = id.takeIf { it.isUuidString() } ?: UUID.randomUUID().toString()
-        return copy(
-            id = migratedId,
-            seriesMembershipId = seriesMembershipId ?: id.takeIf { migratedId != id && it in loadSeriesLibrary().assignments },
-            folder = folder ?: root.name,
-            cover = cover?.let { metadataCoverPath(root, it) ?: it },
-        )
-    }
-
-    private suspend fun migrateLegacyExtractedBookToPackedEpub(root: File, metadata: BookMetadata): BookMetadata =
-        withContext(ioDispatcher) {
-            if (metadata.epubRemoved || !metadata.epub.isNullOrBlank()) return@withContext metadata
-            if (!root.resolve("META-INF/container.xml").isFile) return@withContext metadata
-
-            val epubName = "${root.name}.epub"
-            val destination = root.resolve(epubName)
-            if (destination.isFile) {
-                if (!verifyPackedEpub(destination, metadata.title)) return@withContext metadata
-                val updated = metadata.copy(epub = epubName)
-                saveMetadata(root, updated)
-                deleteLegacyExtractedPayload(root, updated, epubName)
-                return@withContext updated
-            }
-
-            val tempArchive = root.resolve(".$epubName.tmp")
-            val verifyRoot = filesDir.resolve("ImportTemp/packed-migration-${UUID.randomUUID()}").canonicalFile
-            tempArchive.delete()
-            verifyRoot.deleteRecursively()
-            val parsed = runCatching {
-                archiveExtractor.createArchive(
-                    sourceRoot = root,
-                    destination = tempArchive,
-                    excludedRootNames = packedMigrationArchiveExcludedRootNames(epubName),
-                )
-                archiveExtractor.extract(tempArchive, verifyRoot)
-                EpubBookParser(File(filesDir, "EpubMigrationCache")).parse(verifyRoot)
-            }.getOrElse {
-                tempArchive.delete()
-                verifyRoot.deleteRecursively()
-                return@withContext metadata
-            }
-            verifyRoot.deleteRecursively()
-            tempArchive.renameTo(destination).also { moved ->
-                if (!moved) {
-                    tempArchive.copyTo(destination, overwrite = true)
-                    tempArchive.delete()
-                }
-            }
-
-            val updated = metadata.copy(
-                title = metadata.title ?: parsed.title,
-                author = metadata.author?.takeUnless(String::isBlank) ?: parsed.author,
-                epubAuthorChecked = true,
-                cover = metadata.cover,
-                epub = epubName,
-            )
-            saveMetadata(root, updated)
-            deleteLegacyExtractedPayload(root, updated, epubName)
-            updated
-        }
-
-    private fun verifyPackedEpub(epubFile: File, fallbackTitle: String?): Boolean =
-        runCatching {
-            EpubBookParser(File(filesDir, "EpubMigrationCache")).parsePacked(
-                epubFile = epubFile,
-                fallbackTitle = fallbackTitle ?: epubFile.nameWithoutExtension,
-            )
-        }.isSuccess
-
-    private fun packedMigrationArchiveExcludedRootNames(epubName: String): Set<String> =
-        buildSet {
-            add(epubName)
-            add(".$epubName.tmp")
-            add(SASAYAKI_DIRECTORY_NAME)
-            addAll(bookSidecarFileNames)
-        }
-
-    private fun BookMetadata.packedMigrationPreservedRootNames(root: File, epubName: String): Set<String> =
-        buildSet {
-            addAll(packedMigrationArchiveExcludedRootNames(epubName))
-            cover
-                ?.takeIf { it.isNotBlank() }
-                ?.let { File(it).name }
-                ?.takeIf { root.resolve(it).isFile }
-                ?.let(::add)
-        }
-
-    private fun deleteLegacyExtractedPayload(root: File, metadata: BookMetadata, epubName: String) {
-        val preserved = metadata.packedMigrationPreservedRootNames(root, epubName) + epubName
-        root.listFiles().orEmpty().forEach { child ->
-            if (child.name !in preserved) {
-                child.deleteRecursively()
-            }
-        }
-    }
-
-    private data class LegacyBookMigration(
-        val oldId: String,
-        val metadata: BookMetadata,
-    )
 }
-
-data class LegacyBookMigrationProgress(
-    val current: Int,
-    val total: Int,
-)
 
 interface ReaderRouteBookRepository {
     suspend fun loadBookEntry(bookId: String): BookEntry?
@@ -963,8 +815,6 @@ class BookFileDataSource(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
     val booksDirectory: File = File(filesDir, "Books")
-
-    val currentBookFile: File = File(booksDirectory, "current.epub")
 
     suspend fun loadAllBooks(): List<File> = withContext(ioDispatcher) {
         migrateReservedStatisticsBook(booksDirectory)
@@ -1007,42 +857,18 @@ class BookFileDataSource(
     }
 
     suspend fun coverFile(entry: BookEntry): File? = withContext(ioDispatcher) {
-        val cover = entry.metadata.cover?.takeIf { it.isNotBlank() } ?: return@withContext null
-        resolveCoverFile(entry.root, cover)
+        resolveBookCover(entry.root, entry.metadata.cover)
     }
 
     suspend fun epubFile(bookRoot: File, metadata: BookMetadata?): File? = withContext(ioDispatcher) {
-        if (metadata?.epubRemoved == true) return@withContext null
-        val epubName = metadata?.epub?.takeIf { it.isNotBlank() } ?: "${bookRoot.name}.epub"
-        val root = bookRoot.canonicalFile
-        val epub = root.resolve(epubName).canonicalFile
-        if ((epub.path == root.path || epub.path.startsWith(root.path + File.separator)) && epub.isFile) {
-            epub
-        } else {
-            null
-        }
-    }
-
-    suspend fun metadataCoverPath(bookRoot: File, coverHref: String?): String? = withContext(ioDispatcher) {
-        val cover = coverHref?.takeIf { it.isNotBlank() } ?: return@withContext null
-        val source = resolveCoverFile(bookRoot, cover) ?: return@withContext null
-        val root = bookRoot.canonicalFile
-        val destination = root.resolve(source.name).canonicalFile
-        if (destination.path != root.path && !destination.path.startsWith(root.path + File.separator)) {
-            return@withContext null
-        }
-        if (source.canonicalFile != destination) {
-            source.copyTo(destination, overwrite = true)
-        }
-        "Books/${root.name}/${destination.name}"
+        resolveBookEpub(bookRoot, metadata)
     }
 
     suspend fun writeCoverResource(bookRoot: File, parsedBook: EpubBook, destinationName: String? = null): String? = withContext(ioDispatcher) {
         val coverHref = parsedBook.coverHref?.takeIf { it.isNotBlank() } ?: return@withContext null
         val bytes = parsedBook.readResource(coverHref) ?: return@withContext null
         val root = bookRoot.canonicalFile
-        val rawName = destinationName ?: File(coverHref).name.takeIf { it.isNotBlank() } ?: "cover.${parsedBook.mediaType(coverHref).coverExtension()}"
-        val fileName = rawName.sanitizeRootFileName().ifBlank { "cover.${parsedBook.mediaType(coverHref).coverExtension()}" }
+        val fileName = parsedBook.coverFileName(destinationName) ?: return@withContext null
         val destination = root.resolve(fileName).canonicalFile
         if (destination.path != root.path && !destination.path.startsWith(root.path + File.separator)) {
             return@withContext null
@@ -1061,20 +887,6 @@ class BookFileDataSource(
         "Books/${root.name}/${destination.name}"
     }
 
-    private fun resolveCoverFile(bookRoot: File, cover: String): File? {
-        val root = bookRoot.canonicalFile
-        val rootRelative = root.resolve(cover).canonicalFile
-        if ((rootRelative.path == root.path || rootRelative.path.startsWith(root.path + File.separator)) && rootRelative.isFile) {
-            return rootRelative
-        }
-        val appRoot = booksDirectory.parentFile?.canonicalFile ?: return null
-        val appRelative = appRoot.resolve(cover).canonicalFile
-        if ((appRelative.path == root.path || appRelative.path.startsWith(root.path + File.separator)) && appRelative.isFile) {
-            return appRelative
-        }
-        return null
-    }
-
     suspend fun deleteBook(bookRoot: File) = withContext(ioDispatcher) {
         val root = bookRoot.canonicalFile
         val booksRoot = booksDirectory.canonicalFile
@@ -1091,11 +903,10 @@ class BookImportDataSource(
     private val filesDir: File,
     private val fileDataSource: BookFileDataSource,
     private val parser: EpubBookParser = EpubBookParser(),
-    private val archiveExtractor: EpubArchiveExtractor = EpubArchiveExtractor(),
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val sidecarDataSource: BookSidecarDataSource = BookSidecarDataSource(ioDispatcher),
 ) {
-    suspend fun importBook(contentResolver: ContentResolver, uri: Uri, onImported: suspend (File, File) -> Unit = { _, _ -> }): File = withContext(ioDispatcher) {
+    suspend fun importBook(contentResolver: ContentResolver, uri: Uri, onImported: suspend (File, File, EpubBook) -> Unit): File = withContext(ioDispatcher) {
         val displayName = contentResolver.validateImportFile(uri, ImportFileType.Epub)
         contentResolver.openInputStream(uri).use { input ->
             importBook(
@@ -1106,33 +917,59 @@ class BookImportDataSource(
         }
     }
 
-    internal suspend fun importBook(displayName: String, input: InputStream, onImported: suspend (File, File) -> Unit = { _, _ -> }): File = withContext(ioDispatcher) {
+    internal suspend fun importBook(displayName: String, input: InputStream, onImported: suspend (File, File, EpubBook) -> Unit): File = withContext(ioDispatcher) {
         val fallbackTitle = displayName
             .substringBeforeLast('.', missingDelimiterValue = displayName)
             .takeIf { it.isNotBlank() }
         val importRoot = File(filesDir, "ImportTemp/${UUID.randomUUID()}").canonicalFile
         val archiveFile = importRoot.resolve("source.epub").canonicalFile
-        val extractedRoot = importRoot.resolve("extracted").canonicalFile
         try {
             importRoot.mkdirs()
             archiveFile.outputStream().use { output -> input.copyTo(output) }
-            archiveExtractor.extract(archiveFile, extractedRoot)
-            val parsedBook = parser.parse(extractedRoot, fallbackTitle = fallbackTitle)
+            val parsedBook = parser.parsePacked(archiveFile, cacheRoot = importRoot, fallbackTitle = fallbackTitle)
             sidecarDataSource.storageLock.withLock {
                 val targetRoot = fileDataSource.createBookDirectoryForImportedTitle(parsedBook.title)
                 val previous = sidecarDataSource.loadMetadata(targetRoot)
-                if (previous?.epub != null) return@withLock targetRoot
+                if (resolveBookEpub(targetRoot, previous) != null) return@withLock targetRoot
                 val packedEpub = targetRoot.resolve(File(displayName).name)
+                // Publication can rewrite the cloud placeholder's bookmark and cover before
+                // sync registration. Keep byte-for-byte copies of just the files we replace.
+                val destinations = listOfNotNull(
+                    packedEpub,
+                    parsedBook.coverFileName()?.let(targetRoot::resolve),
+                    targetRoot.resolve(BOOKINFO_FILE_NAME),
+                    targetRoot.resolve(BOOKMARK_FILE_NAME),
+                    targetRoot.resolve(METADATA_FILE_NAME),
+                ).distinct()
+                val backups = destinations.mapIndexed { index, file ->
+                    require(file.canonicalFile.parentFile == targetRoot && !Files.isSymbolicLink(file.toPath()))
+                    val backup = importRoot.resolve("previous-$index")
+                    if (file.exists()) {
+                        require(file.isFile)
+                        Files.copy(file.toPath(), backup.toPath())
+                    }
+                    file to backup
+                }
                 Files.move(archiveFile.toPath(), packedEpub.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
                 try {
-                    onImported(targetRoot, packedEpub)
+                    onImported(targetRoot, packedEpub, parsedBook)
                 } catch (error: Exception) {
-                    withContext(NonCancellable) {
-                        if (previous != null) sidecarDataSource.saveMetadata(targetRoot, previous)
-                        packedEpub.delete()
+                    // File operations are synchronous and must also run on cancellation.
+                    for ((file, backup) in backups) {
+                        try {
+                            if (backup.exists()) {
+                                Files.move(backup.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+                            } else {
+                                Files.deleteIfExists(file.toPath())
+                            }
+                        } catch (rollbackError: Exception) {
+                            error.addSuppressed(rollbackError)
+                        }
                     }
                     throw error
                 }
+                // File-backed resources must stay in staging until the cover and book info are saved.
+                parser.cacheImportedExtraction(packedEpub, parsedBook)
                 if (previous?.epubRemoved == true) {
                     val old = fileDataSource.coverFile(BookEntry(targetRoot, previous))
                     val current = sidecarDataSource.loadMetadata(targetRoot)
@@ -1169,47 +1006,6 @@ class EpubArchiveExtractor {
             }
         }
     }
-
-    fun createArchive(
-        sourceRoot: File,
-        destination: File,
-        excludedRootNames: Set<String> = emptySet(),
-    ) {
-        val root = sourceRoot.canonicalFile
-        require(root.isDirectory) { "Extracted EPUB directory does not exist: ${sourceRoot.absolutePath}" }
-        destination.parentFile?.mkdirs()
-        ZipOutputStream(destination.outputStream()).use { zip ->
-            val mimetype = root.resolve("mimetype")
-                .takeIf(File::isFile)
-                ?.readBytes()
-                ?: "application/epub+zip".toByteArray()
-            zip.putStoredEntry("mimetype", mimetype)
-            root.walkTopDown()
-                .filter { it.isFile }
-                .sortedBy { it.relativeTo(root).invariantSeparatorsPath }
-                .forEach { file ->
-                    val relativePath = file.relativeTo(root).invariantSeparatorsPath
-                    if (relativePath == "mimetype") return@forEach
-                    if (relativePath.substringBefore("/") in excludedRootNames) return@forEach
-                    zip.putNextEntry(ZipEntry(relativePath))
-                    file.inputStream().use { input -> input.copyTo(zip) }
-                    zip.closeEntry()
-                }
-        }
-    }
-
-    private fun ZipOutputStream.putStoredEntry(name: String, bytes: ByteArray) {
-        val crc = CRC32().apply { update(bytes) }
-        val entry = ZipEntry(name).apply {
-            method = ZipEntry.STORED
-            size = bytes.size.toLong()
-            compressedSize = bytes.size.toLong()
-            this.crc = crc.value
-        }
-        putNextEntry(entry)
-        write(bytes)
-        closeEntry()
-    }
 }
 
 class BookSidecarDataSource(
@@ -1225,8 +1021,7 @@ class BookSidecarDataSource(
         ignoreUnknownKeys = true
     }
 
-    suspend fun loadMetadata(bookRoot: File): BookMetadata? =
-        loadJson(BookMetadata.serializer(), bookRoot.resolve(METADATA_FILE_NAME))
+    suspend fun loadMetadata(bookRoot: File): BookMetadata? = locked { json.readBookMetadata(bookRoot) }
 
     suspend fun saveMetadata(bookRoot: File, metadata: BookMetadata) {
         saveJson(bookRoot, METADATA_FILE_NAME, BookMetadata.serializer(), metadata)
@@ -1348,20 +1143,37 @@ class BookSidecarDataSource(
         }
     }
 
-    suspend fun loadShelfList(booksRoot: File): Map<String, Timestamped<Int?>> = locked {
+    suspend fun loadShelfList(
+        booksRoot: File,
+        allowPartialMigration: Boolean = false,
+    ): Map<String, Timestamped<Int?>> = locked {
         val file = booksRoot.resolve(SHELVES_FILE_NAME)
         if (!file.isFile) return@locked emptyMap()
         val element = json.parseToJsonElement(file.readText())
         if (element !is JsonArray) return@locked SyncFormat.json.decodeFromJsonElement(shelfSerializer, element)
         val legacy = json.decodeFromJsonElement(ListSerializer(BookShelf.serializer()), element)
-        val books = booksRoot.listFiles().orEmpty().mapNotNull { root -> loadMetadata(root)?.let { root to it } }
+        val roots = checkNotNull(booksRoot.listFiles()) { "Cannot enumerate books for shelf migration" }
+        var complete = true
+        val books = roots.filter { it.isDirectory && !it.name.startsWith('.') }.mapNotNull { root ->
+            val book = try {
+                loadMetadata(root)
+            } catch (error: BookMetadataReadException) {
+                if (!allowPartialMigration) throw error
+                error.recordDuringDiscovery()
+                complete = false
+                return@mapNotNull null
+            } ?: return@mapNotNull null
+            root to book
+        }
         val shelves = legacy.mapIndexed { index, shelf -> shelf.name.syncKey() to Timestamped<Int?>(0, index) }.toMap()
         books.forEach { (root, book) ->
             val memberships = book.shelves.orEmpty().toMutableMap()
-            legacy.filter { book.id in it.bookIds }.forEach { memberships[it.name.syncKey()] = Timestamped(0, true) }
-            if (memberships.isNotEmpty()) saveMetadata(root, book.copy(shelves = memberships))
+            legacy.filter { book.id in it.bookIds }.forEach { memberships.putIfAbsent(it.name.syncKey(), Timestamped(0, true)) }
+            if (memberships != book.shelves.orEmpty()) saveMetadata(root, book.copy(shelves = memberships))
         }
-        saveShelfList(booksRoot, shelves)
+        // Keep the only copy of missed memberships until every book can participate.
+        // Only discovery may observe a partial result. Edits and sync require the complete index.
+        if (complete) saveShelfList(booksRoot, shelves)
         shelves
     }
 
@@ -1417,9 +1229,7 @@ object SystemBookClock : BookClock {
     }
 }
 
-private const val METADATA_FILE_NAME = "metadata.json"
 private const val BOOKMARK_FILE_NAME = "bookmark.json"
-private const val STATISTICS_FILE_NAME = "statistics.json"
 private const val HIGHLIGHTS_FILE_NAME = "highlights.json"
 private const val BOOKINFO_FILE_NAME = "bookinfo.json"
 private const val SHELVES_FILE_NAME = "shelves.json"
@@ -1429,19 +1239,14 @@ internal const val SERIES_LIBRARY_PATH = "$BOOKSHELF_DIRECTORY/series.json"
 private const val SHELF_ORDERS_FILE_NAME = "shelf_orders.json"
 private const val SASAYAKI_MATCH_FILE_NAME = "sasayaki_match.json"
 private const val SASAYAKI_PLAYBACK_FILE_NAME = "sasayaki_playback.json"
-private const val SASAYAKI_DIRECTORY_NAME = "Sasayaki"
 private const val APPLE_REFERENCE_EPOCH_SECONDS = 978_307_200.0
 
-private val bookSidecarFileNames = setOf(
-    METADATA_FILE_NAME,
-    BOOKMARK_FILE_NAME,
-    STATISTICS_FILE_NAME,
-    HIGHLIGHTS_FILE_NAME,
-    BOOKINFO_FILE_NAME,
-    SASAYAKI_MATCH_FILE_NAME,
-    SASAYAKI_PLAYBACK_FILE_NAME,
-    "sasayaki_transcript.json",
-)
+private fun EpubBook.coverFileName(destinationName: String? = null): String? {
+    val href = coverHref?.takeIf { it.isNotBlank() } ?: return null
+    val name = (destinationName ?: File(href).name).sanitizeRootFileName()
+    return name.takeUnless { it.isBlank() || it == "." || it == ".." }
+        ?: "cover.${mediaType(href).coverExtension()}"
+}
 
 private fun String.sanitizeRootFileName(): String =
     split(Regex("[\\\\/:*?\"<>|\\n\\r\\u0000-\\u001F]"))
@@ -1465,9 +1270,6 @@ private fun File.isSvgCover(): Boolean {
     }.trimStart('\uFEFF', ' ', '\t', '\r', '\n')
     return prefix.startsWith("<") && Regex("<(?:[\\w.-]+:)?svg(?:\\s|>)", RegexOption.IGNORE_CASE).containsMatchIn(prefix)
 }
-
-internal fun String.isUuidString(): Boolean =
-    runCatching { UUID.fromString(this) }.isSuccess
 
 /** Caller holds the book storage lock. Legacy display aliases remain readable until the first update. */
 internal fun readSeriesLibrary(filesDir: File, json: Json): SeriesLibrary {

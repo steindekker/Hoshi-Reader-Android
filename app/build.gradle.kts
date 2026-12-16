@@ -225,6 +225,7 @@ android {
             applicationIdSuffix = ".debug"
             manifestPlaceholders["appLabel"] = "Hoshi Debug"
             ndk {
+                //noinspection ChromeOsAbiSupport
                 abiFilters += debugAbis
             }
         }
@@ -233,6 +234,8 @@ android {
             isShrinkResources = true
             manifestPlaceholders["appLabel"] = "Hoshi Reader"
             ndk {
+                // Each release APK targets one ABI. CI publishes ARM builds, and debug also supports x86_64.
+                //noinspection ChromeOsAbiSupport
                 abiFilters += listOf(releaseAbi)
             }
             if (isReleaseSigningConfigured) {
@@ -258,6 +261,9 @@ android {
     }
     lint {
         disable += "DirectSystemCurrentTimeMillisUsage"
+        warningsAsErrors = true
+        // External releases should trigger a planned upgrade, not break a previously green build.
+        informational += setOf("AndroidGradlePluginVersion", "GradleDependency", "NewerVersionAvailable", "OldTargetApi")
     }
     externalNativeBuild {
         cmake {
@@ -313,14 +319,14 @@ dependencies {
     implementation(libs.re2j)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.kotlinx.serialization.protobuf)
-    implementation("net.java.dev.jna:jna:${libs.versions.jna.get()}@aar")
+    implementation(variantOf(libs.jna) { artifactType("aar") })
     ksp(libs.androidx.hilt.compiler)
     ksp(libs.google.dagger.hilt.android.compiler)
     testImplementation(libs.mockwebserver)
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.okhttp.mockwebserver3)
-    testRuntimeOnly("net.java.dev.jna:jna:${libs.versions.jna.get()}@jar")
+    testRuntimeOnly(variantOf(libs.jna) { artifactType("jar") })
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)
     androidTestImplementation(libs.androidx.espresso.core)

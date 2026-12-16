@@ -13,15 +13,17 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.hasAnyChild
+import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onChildren
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onLast
-import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -36,6 +38,7 @@ import kotlin.math.abs
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.Dispatchers
 import moe.antimony.hoshi.R
+import moe.antimony.hoshi.epub.BookEntry
 import moe.antimony.hoshi.epub.BookRepository
 import moe.antimony.hoshi.epub.BookMetadata
 import moe.antimony.hoshi.epub.Bookmark
@@ -45,7 +48,6 @@ import moe.antimony.hoshi.features.bookshelf.AndroidBookCoverThumbnailEncoder
 import moe.antimony.hoshi.features.bookshelf.BookCoverSource
 import moe.antimony.hoshi.features.bookshelf.BookCoverThumbnailStore
 import moe.antimony.hoshi.features.sync.SyncFileType
-import moe.antimony.hoshi.navigation.DefaultReaderRouteEpubParser
 import moe.antimony.hoshi.navigation.ReaderRouteLoadState
 import moe.antimony.hoshi.navigation.ReaderRouteStateHolder
 import org.json.JSONObject
@@ -67,7 +69,7 @@ class EpubImageFallbackDeviceTest {
         try {
             val repository = BookRepository(scratch)
             val parser = EpubBookParser(scratch.resolve("parser"))
-            val holder = ReaderRouteStateHolder(repository, DefaultReaderRouteEpubParser(parser))
+            val holder = ReaderRouteStateHolder(repository, parser::parse)
             val bitmap = Bitmap.createBitmap(20, 30, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.BLUE) }
             val png = ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
             bitmap.recycle()
@@ -91,7 +93,7 @@ class EpubImageFallbackDeviceTest {
                     cover = if (hasCover) "Books/${root.name}/cover.svg" else null, epub = "book.epub")
                 if (hasCover) root.resolve("cover.svg").writeText(svg)
                 repository.saveMetadata(root, metadata)
-                val parsed = parser.parse(root)
+                val parsed = parser.parse(BookEntry(root, metadata))
                 repository.saveBookInfo(root, parsed.bookInfo)
                 val bookmark = Bookmark(0, 0.4, 4, 123.0)
                 repository.saveBookmark(root, bookmark)
@@ -183,7 +185,7 @@ class EpubImageFallbackDeviceTest {
         try {
             val parser = EpubBookParser(scratch.resolve("parser"))
             val repository = BookRepository(scratch.resolve("library"))
-            val holder = ReaderRouteStateHolder(repository, DefaultReaderRouteEpubParser(parser))
+            val holder = ReaderRouteStateHolder(repository, parser::parse)
             val thumbnails = BookCoverThumbnailStore(scratch, AndroidBookCoverThumbnailEncoder(), Dispatchers.IO)
             for ((name, image, chapters) in listOf(Triple("front", "o_c01.jpg", 17), Triple("back", "o_c02.jpg", 20))) {
                 val root = repository.createBookDirectory(name)
@@ -280,7 +282,7 @@ class EpubImageFallbackDeviceTest {
         composeRule.setContent {
             MaterialTheme {
                 currentBook.value?.let { book ->
-                    ReaderGalleryTab(book, onImageSelected = { selected = it }, modifier = Modifier.fillMaxSize().testTag("gallery"))
+                    ReaderGalleryTab(book, onImageSelected = { selected = it }, modifier = Modifier.fillMaxSize())
                 }
             }
         }
@@ -292,7 +294,10 @@ class EpubImageFallbackDeviceTest {
                 composeRule.runOnIdle { currentBook.value = book }
                 val images = book.bookInfo.images!!
                 for (index in listOf(0, images.lastIndex)) {
-                    composeRule.onNodeWithTag("gallery").performScrollToIndex(index)
+                    val strip = composeRule.onNode(hasScrollToIndexAction() and hasAnyChild(isSelectable()))
+                    strip.performScrollToIndex(index)
+                    val thumbnails = strip.onChildren()
+                    (if (index == 0) thumbnails.onFirst() else thumbnails.onLast()).performClick()
                     composeRule.waitUntil(10_000) {
                         val nodes = composeRule.onAllNodesWithContentDescription(description)
                         if (nodes.fetchSemanticsNodes().isEmpty()) false else {

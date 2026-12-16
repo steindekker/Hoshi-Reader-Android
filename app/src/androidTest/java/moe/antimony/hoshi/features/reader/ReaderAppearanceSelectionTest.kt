@@ -5,17 +5,24 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertHasClickAction
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasAnySibling
 import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
 import androidx.compose.ui.unit.dp
@@ -81,6 +88,7 @@ class ReaderAppearanceSelectionTest {
         )
         val modelStore = ViewModelStore().apply { put("appearance", model) }
         val settings = mutableStateOf(ReaderSettings(
+            eInkMode = eInk,
             verticalWriting = true,
             furiganaMode = FuriganaMode.Toggle,
             paragraphMode = true,
@@ -129,6 +137,30 @@ class ReaderAppearanceSelectionTest {
             val pages = composeRule.onNode(
                 hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.HorizontalScrollAxisRange),
             )
+            // Use the real five-tab pager, including labels clipped on narrow screens.
+            val range = pages.fetchSemanticsNode().config[SemanticsProperties.HorizontalScrollAxisRange]
+            composeRule.mainClock.autoAdvance = false
+            try {
+                fun tap(label: Int) {
+                    node(label).performSemanticsAction(SemanticsActions.OnClick)
+                    composeRule.mainClock.advanceTimeBy(64)
+                    node(label).assertIsSelected()
+                }
+                tap(R.string.reader_appearance_popup)
+                assertEquals(range.maxValue(), range.value(), 1f)
+                tap(R.string.reader_appearance_text)
+                assertEquals(0f, range.value(), 1f)
+                tap(R.string.reader_appearance_layout)
+                val layoutOffset = range.maxValue() / 4f
+                if (eInk) assertEquals(layoutOffset, range.value(), 1f)
+                else assertTrue(range.value() > 0f && range.value() < layoutOffset)
+                tap(R.string.reader_appearance_popup)
+                assertEquals(range.maxValue(), range.value(), 1f)
+                tap(R.string.reader_appearance_text)
+            } finally {
+                composeRule.mainClock.autoAdvance = true
+            }
+            composeRule.waitForIdle()
             pages.performTouchInput { swipe(Offset(width * .85f, 4.dp.toPx()), Offset(width * .15f, 4.dp.toPx())) }
             node(R.string.reader_appearance_layout).assertIsSelected()
             pages.performTouchInput { swipe(Offset(width * .15f, 4.dp.toPx()), Offset(width * .85f, 4.dp.toPx())) }
@@ -137,13 +169,64 @@ class ReaderAppearanceSelectionTest {
             node(R.string.reader_appearance_vertical).performScrollTo().assertIsOn()
             node(R.string.reader_appearance_horizontal).performClick().assertIsOn()
             node(R.string.reader_appearance_vertical).assertIsOff()
-            node(FuriganaMode.Toggle.labelResId).performScrollTo().assertIsOn()
-            composeRule.runOnIdle { assertFalse(settings.value.verticalWriting) }
+            node(FuriganaMode.Toggle.labelResId).performScrollTo().assertIsDisplayed()
+            node(FuriganaMode.Dimmed.labelResId).assertDoesNotExist()
+            node(R.string.reader_appearance_hide_furigana).performClick()
+            node(FuriganaMode.Dimmed.labelResId).performClick()
+            node(FuriganaMode.Toggle.labelResId).assertDoesNotExist()
+            node(FuriganaMode.Dimmed.labelResId).assertIsDisplayed()
+            composeRule.runOnIdle {
+                assertFalse(settings.value.verticalWriting)
+                assertEquals(FuriganaMode.Dimmed, settings.value.furiganaMode)
+            }
+
+            val font = node(R.string.reader_appearance_font).performScrollTo().getUnclippedBoundsInRoot()
+            val variant = node(R.string.reader_appearance_font_variant).performScrollTo().getUnclippedBoundsInRoot()
+            val importFont = node(R.string.reader_appearance_import_font)
+                .performScrollTo().assertHasClickAction().getUnclippedBoundsInRoot()
+            val page = pages.getUnclippedBoundsInRoot()
+            assertEquals(16f, (font.left - page.left).value, 0.5f)
+            assertEquals(16f, (page.right - font.right).value, 0.5f)
+            assertEquals(font.left, importFont.left)
+            assertEquals(font.right, importFont.right)
+            assertEquals(variant.left, importFont.left)
+            assertEquals(variant.right, importFont.right)
+
+            node(R.string.reader_appearance_font_system_sans_serif).assertDoesNotExist()
+            node(R.string.reader_appearance_font).performScrollTo().performClick()
+            node(R.string.reader_appearance_font_system_sans_serif).performScrollTo().performClick()
+            composeRule.waitUntil(5_000) {
+                settings.value.selectedFontFamilyId == ReaderFontManager.systemGothicFamilyId
+            }
+            node(R.string.reader_appearance_font_system_sans_serif).performScrollTo().assertIsDisplayed()
 
             selectTab(R.string.reader_appearance_layout)
             node(R.string.reader_appearance_paginated).performScrollTo().assertIsOn()
-            node(R.string.reader_appearance_continuous).performClick().assertIsOn()
+            val disableSwipes = node(R.string.reader_disable_page_swipes)
+            disableSwipes.performScrollTo().assertIsOff().performClick().assertIsOn()
+            composeRule.runOnIdle { assertTrue(settings.value.disablePageSwipes) }
+            node(R.string.reader_page_turn_animation).assertDoesNotExist()
+            node(R.string.reader_paragraph_mode).performScrollTo().performClick().assertIsOff()
+            if (eInk) {
+                node(R.string.reader_page_turn_animation).assertDoesNotExist()
+            } else {
+                node(R.string.reader_page_turn_curl).performScrollTo().assertIsOn()
+                composeRule.onNode(
+                    hasText(context.getString(R.string.reader_page_turn_off)) and
+                        hasAnySibling(hasText(context.getString(R.string.reader_page_turn_curl))),
+                ).performClick().assertIsOn()
+                composeRule.runOnIdle { assertEquals(ReaderPageTurnAnimation.Off, settings.value.pageTurnAnimation) }
+                node(R.string.reader_page_turn_card).performClick().assertIsOn()
+                composeRule.runOnIdle { assertEquals(ReaderPageTurnAnimation.Card, settings.value.pageTurnAnimation) }
+            }
+            node(R.string.reader_appearance_continuous).performScrollTo().performClick().assertIsOn()
             composeRule.runOnIdle { assertEquals(ReaderViewMode.Continuous, settings.value.viewMode) }
+            node(R.string.reader_page_turn_animation).assertDoesNotExist()
+            disableSwipes.assertDoesNotExist()
+            node(R.string.reader_appearance_paginated).performClick()
+            disableSwipes.performScrollTo().assertIsOn().performClick().assertIsOff()
+            composeRule.runOnIdle { assertFalse(settings.value.disablePageSwipes) }
+            if (!eInk) node(R.string.reader_page_turn_card).performScrollTo().assertIsOn()
 
             selectTab(R.string.reader_appearance_progress)
             node(R.string.reader_appearance_progress_top).performScrollTo().assertIsOn()

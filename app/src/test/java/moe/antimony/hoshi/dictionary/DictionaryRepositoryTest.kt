@@ -26,7 +26,7 @@ class DictionaryRepositoryTest {
     @Test
     fun updateFailureRecordsTheOriginalThrowableBeforeConvertingItToBatchText() {
         val filesDir = temporaryFolder.newFolder("diagnostic-update-files")
-        val storage = DictionaryStorageDataSource(filesDir)
+        val storage = DictionaryStorageDataSource(filesDir, ProfileRepository(filesDir))
         val installed = updatableTestDictionaryIndex()
         writeDictionary(storage.typeDirectory(DictionaryType.Term), installed.title, installed)
         storage.saveConfigFromStorage()
@@ -36,7 +36,7 @@ class DictionaryRepositoryTest {
             override fun downloadArchive(url: String): InputStream = error("No archive expected")
         }
         val bridge = ImportingDictionaryNativeBridge()
-        val repository = DictionaryRepository(filesDir, storage, DictionaryImportDataSource(bridge), DictionaryLookupQueryService(bridge), remote)
+        val repository = DictionaryRepository(storage, DictionaryImportDataSource(bridge), DictionaryLookupQueryService(bridge), remote)
         ErrorDiagnosticEvents.buffer.drain()
 
         val summary = repository.updateDictionaries()
@@ -53,10 +53,9 @@ class DictionaryRepositoryTest {
     @Test
     fun repositoryMutationsPersistStorageConfigAndRebuildLookupPaths() {
         val filesDir = temporaryFolder.newFolder("files")
-        val storage = DictionaryStorageDataSource(filesDir)
+        val storage = DictionaryStorageDataSource(filesDir, ProfileRepository(filesDir))
         val bridge = RecordingDictionaryNativeBridge()
         val repository = DictionaryRepository(
-            filesDir,
             storage,
             DictionaryImportDataSource(bridge),
             DictionaryLookupQueryService(bridge),
@@ -92,10 +91,9 @@ class DictionaryRepositoryTest {
     @Test
     fun categoryChangesPersistWithoutRebuildingTheLookupSession() {
         val filesDir = temporaryFolder.newFolder("category-rollback-files")
-        val storage = DictionaryStorageDataSource(filesDir)
+        val storage = DictionaryStorageDataSource(filesDir, ProfileRepository(filesDir))
         val bridge = RecordingDictionaryNativeBridge()
         val repository = DictionaryRepository(
-            filesDir,
             storage,
             DictionaryImportDataSource(bridge),
             DictionaryLookupQueryService(bridge),
@@ -126,11 +124,9 @@ class DictionaryRepositoryTest {
         storage.saveConfig(storage.configWithDictionaryCategory("Excluded", DictionaryCategory.Exclude))
         val bridge = RecordingDictionaryNativeBridge()
         val repository = DictionaryRepository(
-            filesDir,
             storage,
             DictionaryImportDataSource(bridge),
             DictionaryLookupQueryService(bridge),
-            profileRepository = profiles,
         )
 
         repository.ensureLookupQueryReady()
@@ -144,10 +140,9 @@ class DictionaryRepositoryTest {
     @Test
     fun lookupQueryReadyRebuildsPersistedDictionariesAfterProcessStart() {
         val filesDir = temporaryFolder.newFolder("ready-files")
-        val storage = DictionaryStorageDataSource(filesDir)
+        val storage = DictionaryStorageDataSource(filesDir, ProfileRepository(filesDir))
         val bridge = RecordingDictionaryNativeBridge()
         val repository = DictionaryRepository(
-            filesDir,
             storage,
             DictionaryImportDataSource(bridge),
             DictionaryLookupQueryService(bridge),
@@ -169,9 +164,8 @@ class DictionaryRepositoryTest {
     @Test
     fun repositoryMoveRewritesIosOrderThroughStorage() {
         val filesDir = temporaryFolder.newFolder("move-files")
-        val storage = DictionaryStorageDataSource(filesDir)
+        val storage = DictionaryStorageDataSource(filesDir, ProfileRepository(filesDir))
         val repository = DictionaryRepository(
-            filesDir,
             storage,
             DictionaryImportDataSource(RecordingDictionaryNativeBridge()),
             DictionaryLookupQueryService(RecordingDictionaryNativeBridge()),
@@ -194,7 +188,7 @@ class DictionaryRepositoryTest {
     @Test
     fun updateDictionariesDownloadsNewRevisionAndPreservesOrderAndEnabledState() {
         val filesDir = temporaryFolder.newFolder("update-files")
-        val storage = DictionaryStorageDataSource(filesDir)
+        val storage = DictionaryStorageDataSource(filesDir, ProfileRepository(filesDir))
         val bridge = ImportingDictionaryNativeBridge()
         val installedIndex = updatableTestDictionaryIndex()
         val remoteIndex = installedIndex.copy(
@@ -207,7 +201,6 @@ class DictionaryRepositoryTest {
             archives = mapOf(remoteIndex.downloadUrl to dictionaryArchive(remoteIndex)),
         )
         val repository = DictionaryRepository(
-            filesDir,
             storage,
             DictionaryImportDataSource(bridge),
             DictionaryLookupQueryService(bridge),
@@ -284,12 +277,10 @@ class DictionaryRepositoryTest {
             archives = mapOf(remoteIndex.downloadUrl to dictionaryArchive(remoteIndex)),
         )
         val repository = DictionaryRepository(
-            filesDir,
             storage,
             DictionaryImportDataSource(bridge),
             DictionaryLookupQueryService(bridge),
             remote,
-            profileRepository,
         )
         writeDictionary(storage.typeDirectory(DictionaryType.Term), installedIndex.title, installedIndex)
         storage.saveConfigFromStorage()
@@ -320,14 +311,13 @@ class DictionaryRepositoryTest {
     @Test
     fun updateDictionariesSkipsDownloadWhenRemoteRevisionMatchesInstalledRevision() {
         val filesDir = temporaryFolder.newFolder("same-revision-files")
-        val storage = DictionaryStorageDataSource(filesDir)
+        val storage = DictionaryStorageDataSource(filesDir, ProfileRepository(filesDir))
         val installedIndex = updatableTestDictionaryIndex()
         val remote = FakeDictionaryRemoteDataSource(
             indexes = mapOf(installedIndex.indexUrl to installedIndex),
             archives = emptyMap(),
         )
         val repository = DictionaryRepository(
-            filesDir,
             storage,
             DictionaryImportDataSource(ImportingDictionaryNativeBridge()),
             DictionaryLookupQueryService(RecordingDictionaryNativeBridge()),
@@ -347,7 +337,7 @@ class DictionaryRepositoryTest {
     @Test
     fun updateDictionariesKeepsGoingAfterOneDictionaryFails() {
         val filesDir = temporaryFolder.newFolder("partial-update-files")
-        val storage = DictionaryStorageDataSource(filesDir)
+        val storage = DictionaryStorageDataSource(filesDir, ProfileRepository(filesDir))
         val bridge = ImportingDictionaryNativeBridge()
         val installedSuccess = updatableTestDictionaryIndex()
         val remoteSuccess = installedSuccess.copy(
@@ -369,7 +359,6 @@ class DictionaryRepositoryTest {
             failedIndexUrls = setOf(installedFailure.indexUrl),
         )
         val repository = DictionaryRepository(
-            filesDir,
             storage,
             DictionaryImportDataSource(bridge),
             DictionaryLookupQueryService(bridge),
@@ -392,7 +381,7 @@ class DictionaryRepositoryTest {
     @Test
     fun updateDictionariesReportsAllFailuresWithoutRebuildingLookup() {
         val filesDir = temporaryFolder.newFolder("failed-update-files")
-        val storage = DictionaryStorageDataSource(filesDir)
+        val storage = DictionaryStorageDataSource(filesDir, ProfileRepository(filesDir))
         val bridge = ImportingDictionaryNativeBridge()
         val installedFailure = updatableTestDictionaryIndex()
         val remote = FakeDictionaryRemoteDataSource(
@@ -401,7 +390,6 @@ class DictionaryRepositoryTest {
             failedIndexUrls = setOf(installedFailure.indexUrl),
         )
         val repository = DictionaryRepository(
-            filesDir,
             storage,
             DictionaryImportDataSource(bridge),
             DictionaryLookupQueryService(bridge),
@@ -421,12 +409,43 @@ class DictionaryRepositoryTest {
     }
 
     @Test
+    fun partialUpdateInvalidatesTheOldSessionBeforeCancellationAndRebuildsOnceOnDemand() {
+        val filesDir = temporaryFolder.newFolder()
+        val storage = DictionaryStorageDataSource(filesDir, ProfileRepository(filesDir))
+        val bridge = ImportingDictionaryNativeBridge()
+        val installed = updatableTestDictionaryIndex()
+        val updated = installed.copy(title = "Updated", revision = "2")
+        val cancelled = installed.copy(title = "Frequency", indexUrl = "https://example.invalid/freq.json")
+        val repository = DictionaryRepository(
+            storage,
+            DictionaryImportDataSource(bridge),
+            DictionaryLookupQueryService(bridge),
+            FakeDictionaryRemoteDataSource(
+                indexes = mapOf(installed.indexUrl to updated),
+                archives = mapOf(updated.downloadUrl to dictionaryArchive(updated)),
+                cancelledIndexUrls = setOf(cancelled.indexUrl),
+            ),
+        )
+        writeDictionary(storage.typeDirectory(DictionaryType.Term), installed.title, installed)
+        writeDictionary(storage.typeDirectory(DictionaryType.Frequency), cancelled.title, cancelled)
+        storage.saveConfigFromStorage()
+        repository.ensureLookupQueryReady()
+        var changes = 0
+        assertThrows(CancellationException::class.java) {
+            repository.updateDictionaries(onDictionariesChanged = { changes++ })
+        }
+        assertEquals(1, changes)
+        repeat(2) { repository.ensureLookupQueryReady() }
+        assertEquals(2, bridge.rebuildCount)
+        assertEquals(updated.title, File(bridge.termPaths.single()).name)
+    }
+
+    @Test
     fun updateDictionariesRethrowsCancellation() {
         val filesDir = temporaryFolder.newFolder("cancelled-update-files")
-        val storage = DictionaryStorageDataSource(filesDir)
+        val storage = DictionaryStorageDataSource(filesDir, ProfileRepository(filesDir))
         val installed = updatableTestDictionaryIndex()
         val repository = DictionaryRepository(
-            filesDir,
             storage,
             DictionaryImportDataSource(ImportingDictionaryNativeBridge()),
             DictionaryLookupQueryService(RecordingDictionaryNativeBridge()),
@@ -448,7 +467,7 @@ class DictionaryRepositoryTest {
     @Test
     fun importRecommendedDictionariesDownloadsSelectedIndexesByType() {
         val filesDir = temporaryFolder.newFolder("recommended-files")
-        val storage = DictionaryStorageDataSource(filesDir)
+        val storage = DictionaryStorageDataSource(filesDir, ProfileRepository(filesDir))
         val bridge = ImportingDictionaryNativeBridge()
         val jmdictIndex = DictionaryIndex(
             title = "JMdict [2099-01-01]",
@@ -511,7 +530,6 @@ class DictionaryRepositoryTest {
             ),
         )
         val repository = DictionaryRepository(
-            filesDir,
             storage,
             DictionaryImportDataSource(bridge),
             DictionaryLookupQueryService(bridge),
@@ -629,7 +647,7 @@ class DictionaryRepositoryTest {
     @Test
     fun manualImportUsesNativeResultCountsToCommitEachDictionaryType() {
         val filesDir = temporaryFolder.newFolder("detected-import-files")
-        val storage = DictionaryStorageDataSource(filesDir)
+        val storage = DictionaryStorageDataSource(filesDir, ProfileRepository(filesDir))
         val bridge = ImportingDictionaryNativeBridge(
             result = NativeDictionaryImportResult(
                 success = true,
@@ -643,7 +661,6 @@ class DictionaryRepositoryTest {
             ),
         )
         val repository = DictionaryRepository(
-            filesDir,
             storage,
             DictionaryImportDataSource(bridge),
             DictionaryLookupQueryService(bridge),
@@ -668,9 +685,9 @@ class DictionaryRepositoryTest {
     @Test
     fun manualReimportReplacesTheSameRevisionInItsDetectedType() {
         val filesDir = temporaryFolder.newFolder()
-        val storage = DictionaryStorageDataSource(filesDir)
+        val storage = DictionaryStorageDataSource(filesDir, ProfileRepository(filesDir))
         val bridge = ImportingDictionaryNativeBridge()
-        val repository = DictionaryRepository(filesDir, storage, DictionaryImportDataSource(bridge), DictionaryLookupQueryService(bridge))
+        val repository = DictionaryRepository(storage, DictionaryImportDataSource(bridge), DictionaryLookupQueryService(bridge))
         val title = "A".repeat(240)
         val index = DictionaryIndex(title = title, revision = "1")
         writeDictionary(storage.typeDirectory(DictionaryType.Term), title, index)
@@ -692,7 +709,7 @@ class DictionaryRepositoryTest {
         val profiles = ProfileRepository(filesDir)
         val storage = DictionaryStorageDataSource(filesDir, profileRepository = profiles)
         val bridge = ImportingDictionaryNativeBridge()
-        val repository = DictionaryRepository(filesDir, storage, DictionaryImportDataSource(bridge), DictionaryLookupQueryService(bridge), profileRepository = profiles)
+        val repository = DictionaryRepository(storage, DictionaryImportDataSource(bridge), DictionaryLookupQueryService(bridge))
         val terms = storage.typeDirectory(DictionaryType.Term)
         writeDictionary(terms, "First", "First")
         writeDictionary(terms, "legacy-folder", "Mixed")
@@ -728,11 +745,11 @@ class DictionaryRepositoryTest {
     @Test
     fun manualReimportRefreshesCommittedTypeAfterLaterTypeFails() {
         val filesDir = temporaryFolder.newFolder()
-        val storage = DictionaryStorageDataSource(filesDir)
+        val storage = DictionaryStorageDataSource(filesDir, ProfileRepository(filesDir))
         val bridge = ImportingDictionaryNativeBridge(
             NativeDictionaryImportResult(success = true, title = "Mixed", termCount = 1, metaCount = 1, freqCount = 1, pitchCount = 0, mediaCount = 0),
         )
-        val repository = DictionaryRepository(filesDir, storage, DictionaryImportDataSource(bridge), DictionaryLookupQueryService(bridge))
+        val repository = DictionaryRepository(storage, DictionaryImportDataSource(bridge), DictionaryLookupQueryService(bridge))
         writeDictionary(storage.typeDirectory(DictionaryType.Term), "Mixed", "Mixed")
         writeDictionary(storage.typeDirectory(DictionaryType.Frequency), "Mixed", "Different dictionary")
         repository.rebuildLookupQuery()
@@ -751,9 +768,9 @@ class DictionaryRepositoryTest {
     @Test
     fun manualReimportKeepsTheTargetWhenItsInstalledTitleCannotBeVerified() {
         val filesDir = temporaryFolder.newFolder()
-        val storage = DictionaryStorageDataSource(filesDir)
+        val storage = DictionaryStorageDataSource(filesDir, ProfileRepository(filesDir))
         val bridge = ImportingDictionaryNativeBridge()
-        val repository = DictionaryRepository(filesDir, storage, DictionaryImportDataSource(bridge), DictionaryLookupQueryService(bridge))
+        val repository = DictionaryRepository(storage, DictionaryImportDataSource(bridge), DictionaryLookupQueryService(bridge))
         val installed = storage.typeDirectory(DictionaryType.Term).resolve("Mixed").apply { mkdirs() }
         val installedIndex = installed.resolve("index.json").apply { writeText("malformed") }
         val archive = dictionaryArchive(DictionaryIndex(title = "Mixed", revision = "1"))
@@ -774,11 +791,9 @@ class DictionaryRepositoryTest {
         val storage = DictionaryStorageDataSource(filesDir, profileRepository = profileRepository)
         val bridge = ImportingDictionaryNativeBridge()
         val repository = DictionaryRepository(
-            filesDir,
             storage,
             DictionaryImportDataSource(bridge),
             DictionaryLookupQueryService(bridge),
-            profileRepository = profileRepository,
         )
         val englishProfile = profileRepository.createProfile(
             name = "English",

@@ -64,6 +64,29 @@ class StatisticsReadingTimeSectionTest {
 
     @After fun close() = runBlocking { job.cancelAndJoin() }
 
+    @Test fun narrowHistoryShowsBestDayAndReadingDaysWithLongValues() {
+        val resources = InstrumentationRegistry.getInstrumentation().targetContext.resources
+        val history = StatisticsHistoryUi(
+            metDays = 212,
+            readingDays = 365,
+            bestDay = StatisticsDayAggregate(today, 1_234_567, 123.0, 1, emptyList()),
+        )
+        compose.setContent {
+            HoshiReaderTheme(darkTheme = false, dynamicColor = false) {
+                Box(Modifier.width(300.dp)) {
+                    StatisticsHistoryGrid(history, StatisticsTargetSettings(), today)
+                }
+            }
+        }
+
+        compose.onNodeWithText(resources.getString(R.string.statistics_best_day)).assertIsDisplayed()
+        compose.onNodeWithText(formatStatisticsGroupedCount(1_234_567)).assertIsDisplayed()
+        compose.onNodeWithText(resources.getQuantityString(R.plurals.statistics_days_value, 212, 212))
+            .assertIsDisplayed()
+        compose.onNodeWithText(resources.getQuantityString(R.plurals.statistics_history_reading_days, 365, 365))
+            .assertIsDisplayed()
+    }
+
     @Test fun buttonsAndSwipesKeepChartSummaryAndSelectionTogether() {
         show()
         next().assertIsNotEnabled()
@@ -226,6 +249,7 @@ class StatisticsReadingTimeSectionTest {
             day("2026-06-21", 100, 600.0), day("2026-06-29", 200, 1200.0), day("2026-06-30", 300, 1800.0),
         )
         val repository = object : StatisticsRepository {
+            override val changes = StatisticsChanges(MutableStateFlow(0), MutableStateFlow(0))
             override suspend fun loadSnapshot() = StatisticsSnapshot(days, if (empty) emptyList() else listOf(2026))
             override suspend fun loadBookStatistics(folder: String): StatisticsBookRecords? = error("Unused")
             override suspend fun editSession(folder: String, id: String, characters: Int?, readingTime: Double?): Unit = error("Unused")

@@ -58,10 +58,6 @@ internal fun AnkiSettings.withSeamlessFormatIfUnmapped(): AnkiSettings {
     val format = AnkiFieldTemplates.seamlessCardFormat(formats.first().id)
     return copy(
         cardFormats = listOf(format),
-        selectedDeckName = format.selectedDeckName,
-        selectedNoteTypeName = format.selectedNoteTypeName,
-        fieldMappings = format.fieldMappings,
-        tags = format.tags,
     )
 }
 

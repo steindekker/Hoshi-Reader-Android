@@ -2,6 +2,7 @@ package moe.antimony.hoshi.epub
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import androidx.core.graphics.scale
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.UUID
@@ -165,6 +166,7 @@ class BookStatisticsStore private constructor(
     private fun archive(bookRoot: File) {
         val metadata = readMetadata(bookRoot)
         val destination = archiveRoot(bookRoot.name)
+        val previous = readMetadata(destination)
         val merged = SyncBook.mergeRecords(readSessions(bookRoot), readSessions(destination))
         val cover = if (merged.values.any { it.value != null }) runCatching { writeArchivedCover(bookRoot, metadata, destination) }.getOrNull() else null
         val archivedMetadata = BookMetadata(
@@ -172,10 +174,10 @@ class BookStatisticsStore private constructor(
             seriesMembershipId = metadata.seriesMembershipKey, seriesVolumeOverride = metadata.seriesVolumeOverride,
             author = metadata.author, folder = destination.name, cover = cover,
             lastAccess = metadata.lastAccess, modified = metadata.modified,
-            completed = Timestamped.newest(metadata.completed, readMetadata(destination).completed),
+            completed = Timestamped.newest(metadata.completed, previous.completed),
             characterCount = metadata.characterCount ?: runCatching { json.decodeFromString(BookInfo.serializer(), bookRoot.resolve("bookinfo.json").readText()).characterCount }.getOrNull(),
         )
-        writeBookJson(destination.resolve("metadata.json"), json.encodeToString(BookMetadata.serializer(), archivedMetadata))
+        writeBookJson(destination.resolve(METADATA_FILE_NAME), json.encodeToString(BookMetadata.serializer(), archivedMetadata))
         writeSessions(destination, merged)
     }
 
@@ -183,18 +185,19 @@ class BookStatisticsStore private constructor(
         val active = activeRoot(folder)
         val archived = archiveRoot(folder)
         if (!active.isDirectory || !archived.isDirectory) return@locked
+        val restored = mergedArchiveMetadata(active, archived)
         writeSessions(active, SyncBook.mergeRecords(readSessions(active), readSessions(archived)))
-        restoreArchivedMetadata(active, archived)
-        removeArchive(archived)
+        finishRestore(active, archived, restored)
     }
 
-    private fun restoreArchivedMetadata(active: File, archived: File) {
+    // Validate both identities before touching sessions or covers, including during edits.
+    private fun mergedArchiveMetadata(active: File, archived: File): BookMetadata? {
         val metadata = readMetadata(active)
         val previous = readMetadata(archived)
         // A new import has a fresh local UUID. An existing active book may already have
         // its own explicit assignment (including None), which takes priority on restore.
         val archivedKey = previous.seriesMembershipKey
-        val membershipId = if (metadata.seriesMembershipId == null && archivedKey != metadata.id && archived.resolve("metadata.json").isFile) {
+        val membershipId = if (metadata.seriesMembershipId == null && archivedKey != metadata.id && archived.resolve(METADATA_FILE_NAME).isFile) {
             val assignments = readSeriesLibrary(filesDir, json).assignments
             archivedKey.takeIf { metadata.id !in assignments && (previous.seriesMembershipId != null || it in assignments) }
         } else metadata.seriesMembershipId
@@ -203,9 +206,14 @@ class BookStatisticsStore private constructor(
             seriesMembershipId = membershipId,
             seriesVolumeOverride = metadata.seriesVolumeOverride ?: previous.seriesVolumeOverride,
         )
-        if (metadata != restored) {
-            writeBookJson(active.resolve("metadata.json"), json.encodeToString(BookMetadata.serializer(), restored))
+        return restored.takeUnless { it == metadata }
+    }
+
+    private fun finishRestore(active: File, archived: File, restored: BookMetadata?) {
+        if (restored != null) {
+            writeBookJson(active.resolve(METADATA_FILE_NAME), json.encodeToString(BookMetadata.serializer(), restored))
         }
+        removeArchive(archived)
     }
 
     internal suspend fun loadSnapshot(): StoredStatisticsSnapshot = locked {
@@ -243,7 +251,7 @@ class BookStatisticsStore private constructor(
 
     private fun storedBook(folder: String, root: File, metadata: BookMetadata, archived: Boolean): StoredBookStatistics {
         val sessions = readCoalesced(folder)
-        return StoredBookStatistics(folder, metadata, archived, resolveCover(root, metadata.cover)?.absolutePath,
+        return StoredBookStatistics(folder, metadata, archived, resolveBookCover(root, metadata.cover)?.absolutePath,
             sessions, StatisticsDay.grouped(sessions, resetTime).filter { it.total.charactersRead > 0 || it.total.readingTime > 0 })
     }
 
@@ -293,14 +301,13 @@ class BookStatisticsStore private constructor(
             val active = activeRoot(folder)
             val archived = archiveRoot(folder)
             val root = active.takeIf { it.isDirectory } ?: archived
+            val restoring = root == active && archived.exists()
+            val restored = if (restoring) mergedArchiveMetadata(active, archived) else null
             val stored = readSessions(root)
             val coalesced = if (root == active) SyncBook.mergeRecords(stored, readSessions(archived)) else stored
             transform(coalesced).also { records ->
                 if (records != stored) writeSessions(root, records)
-                if (root == active && archived.exists()) {
-                    restoreArchivedMetadata(active, archived)
-                    removeArchive(archived)
-                }
+                if (restoring) finishRestore(active, archived, restored)
             }
         }
         onSave?.invoke(folder, records)
@@ -320,15 +327,17 @@ class BookStatisticsStore private constructor(
         }
     }
 
-    private fun readMetadata(root: File): BookMetadata {
-        val file = root.resolve("metadata.json")
-        return if (file.exists()) json.decodeFromString(BookMetadata.serializer(), file.readText()) else
-            BookMetadata(root.name, root.name, null, root.name, 0.0)
-    }
+    private fun readMetadata(root: File): BookMetadata =
+        json.readBookMetadata(root) ?: BookMetadata(root.name, root.name, null, root.name, 0.0)
 
     private fun writeSessions(root: File, sessions: ReadingSessions) {
         writeBookJson(root.resolve("statistics.json"), json.encodeToString(serializer, sessions))
         if (root.parentFile == archiveDirectory && sessions.values.all { it.value == null }) root.resolve("cover.jpg").delete()
+        invalidateSnapshot()
+    }
+
+    // Called under the shared book storage lock for session, archive and display metadata writes.
+    internal fun invalidateSnapshot() {
         revision.value += 1
     }
 
@@ -346,16 +355,11 @@ class BookStatisticsStore private constructor(
 
     private fun removeArchive(root: File) {
         check(root.deleteRecursively()) { "Unable to remove the statistics archive." }
-    }
-
-    private fun resolveCover(root: File, path: String?): File? {
-        if (path.isNullOrBlank()) return null
-        return listOf(root.resolve(path), filesDir.resolve(path)).map { it.canonicalFile }
-            .firstOrNull { it.isFile && it.path.startsWith(root.canonicalPath + File.separator) }
+        invalidateSnapshot()
     }
 
     private fun writeArchivedCover(root: File, metadata: BookMetadata, destination: File): String? {
-        val source = resolveCover(root, metadata.cover) ?: return null
+        val source = resolveBookCover(root, metadata.cover) ?: return null
         if (!writeBookCoverThumbnail(source, destination.resolve("cover.jpg"), 240)) return null
         return "Books/$STATISTICS_ARCHIVE_DIRECTORY/${destination.name}/cover.jpg"
     }
@@ -381,7 +385,7 @@ internal fun writeBookCoverThumbnail(source: File, destination: File, maximumDim
     var scaled: Bitmap? = null
     try {
         val scale = minOf(1.0, maximumDimension.toDouble() / maxOf(original.width, original.height))
-        val thumbnail = Bitmap.createScaledBitmap(original, maxOf(1, (original.width * scale).toInt()), maxOf(1, (original.height * scale).toInt()), true)
+        val thumbnail = original.scale(maxOf(1, (original.width * scale).toInt()), maxOf(1, (original.height * scale).toInt()), true)
         scaled = thumbnail
         val directory = destination.parentFile!!
         check(directory.isDirectory || directory.mkdirs())

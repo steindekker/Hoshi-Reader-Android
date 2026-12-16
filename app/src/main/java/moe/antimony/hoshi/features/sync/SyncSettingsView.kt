@@ -1,18 +1,14 @@
 package moe.antimony.hoshi.features.sync
 
-import moe.antimony.hoshi.ui.HoshiMenuChoices
-import moe.antimony.hoshi.ui.HoshiOutlinedButton
-import moe.antimony.hoshi.ui.HoshiVerticalMenu
-import moe.antimony.hoshi.ui.theme.hoshiContainerOutline
-import moe.antimony.hoshi.ui.theme.hoshiSurfaces
-import moe.antimony.hoshi.ui.theme.hoshiContainerBorder
 import android.app.Activity
 import android.content.ClipData
 import android.content.Context
 import android.content.ClipboardManager
 import android.content.Intent
 import android.content.IntentSender
-import android.net.Uri
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.core.net.toUri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -24,42 +20,21 @@ import androidx.annotation.StringRes
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ArrowDownward
-import androidx.compose.material.icons.rounded.ArrowUpward
-import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.SwapVert
+import moe.antimony.hoshi.ui.HoshiRemovalDialog
 import moe.antimony.hoshi.ui.HoshiAlertDialog as AlertDialog
-import moe.antimony.hoshi.ui.HoshiButton as Button
-import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.ListItem
-import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -82,7 +57,6 @@ import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
@@ -94,19 +68,35 @@ import moe.antimony.hoshi.ui.ErrorDetailsText
 import moe.antimony.hoshi.features.reader.ReaderSettings
 import moe.antimony.hoshi.features.sasayaki.SasayakiSettings
 import moe.antimony.hoshi.features.settings.SettingsDetailScaffold
+import moe.antimony.hoshi.features.settings.SettingsGroupSpacing
 import moe.antimony.hoshi.features.settings.SettingsLoadState
+import moe.antimony.hoshi.features.settings.SettingsPagePadding
 import moe.antimony.hoshi.features.settings.rememberSettingsLoader
 import moe.antimony.hoshi.ui.UiText
 import moe.antimony.hoshi.ui.asString
 import moe.antimony.hoshi.ui.withErrorDetails
-import kotlinx.coroutines.flow.combine
+import moe.antimony.hoshi.features.settings.SettingsLoader
+import moe.antimony.hoshi.features.settings.combineSettingsLoadStates
 import moe.antimony.hoshi.ui.hoshiOutlinedTextFieldColors
 import moe.antimony.hoshi.ui.hoshiSingleLineTextFieldLineLimits
 import moe.antimony.hoshi.ui.rememberSyncedTextFieldState
+import moe.antimony.hoshi.features.settings.SettingsGroup
+import moe.antimony.hoshi.features.settings.SettingsItem
+import moe.antimony.hoshi.features.settings.SettingsSwitchRow
+import moe.antimony.hoshi.features.settings.settingsSegment
+import moe.antimony.hoshi.features.settings.SettingsSection
+import moe.antimony.hoshi.features.settings.SettingsMenuRow
+import moe.antimony.hoshi.features.settings.SettingsActionRow
+import moe.antimony.hoshi.features.settings.SettingsCopyRow
+import moe.antimony.hoshi.features.settings.SettingsNavigationIcon
+import moe.antimony.hoshi.ui.HoshiLinearProgressIndicator
+import moe.antimony.hoshi.features.settings.SettingsNavigationRow
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SyncSettingsView(
+internal fun SyncSettingsView(
+    reader: SettingsLoader<ReaderSettings>,
+    playback: SettingsLoader<SasayakiSettings>,
     onClose: () -> Unit,
     onOpenQueue: () -> Unit,
     modifier: Modifier = Modifier,
@@ -122,40 +112,29 @@ fun SyncSettingsView(
     val hoshiSync = appContainer.googleDriveSyncManager
     val hoshiState by hoshiSync.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
-    val settingsFlow = remember(repository, readerSettingsRepository, sasayakiSettingsRepository) {
-        combine(repository.settings, readerSettingsRepository.settings, sasayakiSettingsRepository.settings) { sync, reader, sasayaki ->
-            Triple(sync, reader, sasayaki)
-        }
+    val sync = repository.settings.rememberSettingsLoader()
+    val readerAndPlayback = combineSettingsLoadStates(reader.state, playback.state, ::Pair)
+    val settingsState = combineSettingsLoadStates(sync.state, readerAndPlayback) { settings, (reader, playback) ->
+        Triple(settings, reader, playback)
     }
-    val settingsLoader = settingsFlow.rememberSettingsLoader()
-    val confirmed = (settingsLoader.state as? SettingsLoadState.Loaded)?.value
-    val settings = confirmed?.first
-    val readerSettings = confirmed?.second
-    val sasayakiSettings = confirmed?.third
+    val settings = (settingsState as? SettingsLoadState.Loaded)?.value?.first
     var authLoadError by remember { mutableStateOf<UiText?>(null) }
-    var authAttempt by remember { mutableStateOf(0) }
+    var authAttempt by remember { mutableIntStateOf(0) }
     var authStatus by remember { mutableStateOf<DriveAuthStatus?>(null) }
-    var providerMenuExpanded by remember { mutableStateOf(false) }
-    var concurrencyMenuExpanded by remember { mutableStateOf(false) }
-    var directionMenuExpanded by remember { mutableStateOf(false) }
-    var statisticsModeMenuExpanded by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var copyMessage by remember { mutableStateOf<String?>(null) }
     var isAuthorizing by remember { mutableStateOf(false) }
     var clientId by remember { mutableStateOf("") }
     var clientSecret by remember { mutableStateOf("") }
     var devicePrompt by remember { mutableStateOf<DeviceCodePrompt?>(null) }
-    var pollIntervalSeconds by remember { mutableStateOf(5L) }
+    var pollIntervalSeconds by remember { mutableLongStateOf(5L) }
     var operationError by remember { mutableStateOf<UiText?>(null) }
     var showSignOutConfirmation by remember { mutableStateOf(false) }
     var showClearCacheConfirmation by remember { mutableStateOf(false) }
     var showDownloadAllConfirmation by remember { mutableStateOf(false) }
     val screenState = SyncSettingsScreenState(settings = settings, authStatus = authStatus)
     val currentSettings = settings
-    val currentReaderSettings = readerSettings
-    val currentSasayakiSettings = sasayakiSettings
     val currentAuthStatus = authStatus
-    val connectionActions = currentAuthStatus?.let { syncConnectionActions(it, isAuthorizing) }
 
     fun launchOperation(summary: UiText, operation: suspend () -> Unit) {
         scope.launch {
@@ -262,7 +241,7 @@ fun SyncSettingsView(
             }
             when (result) {
                 is DriveAuthorizationResult.Authorized -> {
-                    googleAuth.clearHoshiLogin()
+                    googleAuth.acceptTtuLogin()
                     hoshiSync.start()
                     isAuthorizing = false
                     devicePrompt = null
@@ -351,7 +330,7 @@ fun SyncSettingsView(
                         prompt.userCode,
                     )
                     runCatching {
-                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(prompt.verificationUrl)))
+                        context.startActivity(Intent(Intent.ACTION_VIEW, prompt.verificationUrl.toUri()))
                     }.onFailure { error ->
                         if (error is CancellationException) throw error
                         operationError = UiText.Resource(R.string.sync_google_drive_authorization_failed).withErrorDetails(error)
@@ -397,47 +376,21 @@ fun SyncSettingsView(
     }
 
     if (showSignOutConfirmation) {
-        AlertDialog(
-            onDismissRequest = { showSignOutConfirmation = false },
-            title = { Text(stringResource(R.string.sync_sign_out_title)) },
-            text = { Text(stringResource(R.string.sync_sign_out_confirmation)) },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showSignOutConfirmation = false
-                        signOut()
-                    },
-                ) {
-                    Text(stringResource(R.string.action_sign_out))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showSignOutConfirmation = false }) {
-                    Text(stringResource(R.string.action_cancel))
-                }
-            },
+        HoshiRemovalDialog(
+            title = stringResource(R.string.sync_sign_out_title),
+            message = stringResource(R.string.sync_sign_out_confirmation),
+            label = stringResource(R.string.action_sign_out),
+            onDismiss = { showSignOutConfirmation = false },
+            onConfirm = { signOut() },
         )
     }
     if (showClearCacheConfirmation) {
-        AlertDialog(
-            onDismissRequest = { showClearCacheConfirmation = false },
-            title = { Text(stringResource(R.string.sync_clear_cache_title)) },
-            text = { Text(stringResource(R.string.sync_clear_cache_confirmation)) },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showClearCacheConfirmation = false
-                        clearCache()
-                    },
-                ) {
-                    Text(stringResource(R.string.sync_clear_cache))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showClearCacheConfirmation = false }) {
-                    Text(stringResource(R.string.action_cancel))
-                }
-            },
+        HoshiRemovalDialog(
+            title = stringResource(R.string.sync_clear_cache_title),
+            message = stringResource(R.string.sync_clear_cache_confirmation),
+            label = stringResource(R.string.action_clear),
+            onDismiss = { showClearCacheConfirmation = false },
+            onConfirm = { clearCache() },
         )
     }
     if (showDownloadAllConfirmation) {
@@ -464,197 +417,59 @@ fun SyncSettingsView(
     }
     val colorScheme = MaterialTheme.colorScheme
     val screenLoadState: SettingsLoadState<Triple<SyncSettings, ReaderSettings, SasayakiSettings>> = when {
-        settingsLoader.state is SettingsLoadState.Failed -> settingsLoader.state
+        settingsState is SettingsLoadState.Failed -> settingsState
         authLoadError != null -> SettingsLoadState.Failed(requireNotNull(authLoadError))
         authStatus == null -> SettingsLoadState.Loading
-        else -> settingsLoader.state
+        else -> settingsState
     }
     SettingsDetailScaffold(
         state = screenLoadState,
         title = stringResource(R.string.sync_title),
         onClose = onClose,
-        onRetry = { settingsLoader.retry(); authAttempt++ },
+        onRetry = {
+            if (sync.state is SettingsLoadState.Failed) sync.retry()
+            if (reader.state is SettingsLoadState.Failed) reader.retry()
+            if (playback.state is SettingsLoadState.Failed) playback.retry()
+            authAttempt++
+        },
         modifier = modifier,
     ) { innerPadding, (currentSettings, currentReaderSettings, currentSasayakiSettings) ->
         val currentAuthStatus = requireNotNull(authStatus)
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
-                .padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp),
-            contentPadding = PaddingValues(bottom = 24.dp),
+                .padding(innerPadding),
+            verticalArrangement = Arrangement.spacedBy(SettingsGroupSpacing),
+            contentPadding = SettingsPagePadding,
         ) {
             item {
-                Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
-                    SettingsCard {
-                        ListItem(
-                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                            headlineContent = { Text(stringResource(R.string.action_enable)) },
-                            trailingContent = {
-                                Switch(
-                                    checked = currentSettings.enabled,
-                                    onCheckedChange = { save(currentSettings.copy(enabled = it)) },
-                                )
-                            },
-                        )
-                        SettingsDivider()
-                        ListItem(
-                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                            headlineContent = { Text(stringResource(R.string.sync_provider)) },
-                            trailingContent = {
-                                Box {
-                                    TextButton(onClick = { providerMenuExpanded = true }, enabled = !isAuthorizing) {
-                                        Text(stringResource(currentSettings.provider.labelRes))
-                                    }
-                                    HoshiVerticalMenu(expanded = providerMenuExpanded, onDismissRequest = { providerMenuExpanded = false }) {
-                                        HoshiMenuChoices(
-                                            options = SyncProvider.entries,
-                                            selected = { it == currentSettings.provider },
-                                            label = { stringResource(it.labelRes) },
-                                        ) { provider ->
-                                            providerMenuExpanded = false
-                                            scope.launch {
-                                                runCatching { hoshiSync.changeProvider(provider) }
-                                                    .onFailure { message = resources.getString(R.string.bookshelf_sync_failed) }
-                                            }
-                                        }
-                                    }
-                                }
-                            },
-                        )
-                    }
-                    Text(
-                        stringResource(R.string.sync_hoshi_description),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 16.dp),
+                SettingsSection(footer = stringResource(R.string.sync_hoshi_description)) {
+                    SettingsSwitchRow(
+                        label = stringResource(R.string.action_enable),
+                        checked = currentSettings.enabled,
+                        onCheckedChange = { save(currentSettings.copy(enabled = it)) },
                     )
-                    if (currentSettings.enabled && currentSettings.provider == SyncProvider.Ttu && currentAuthStatus == DriveAuthStatus.Connected) {
-                        SettingsSectionTitle(stringResource(R.string.sync_section_behaviour))
-                        SettingsCard {
-                            ListItem(
-                                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                                headlineContent = { Text(stringResource(R.string.sync_direction)) },
-                                trailingContent = {
-                                    Box {
-                                        TextButton(onClick = { directionMenuExpanded = true }) {
-                                            Text(stringResource(currentSettings.mode.labelRes))
-                                        }
-                                        HoshiVerticalMenu(
-                                            expanded = directionMenuExpanded,
-                                            onDismissRequest = { directionMenuExpanded = false },
-                                        ) {
-                                            HoshiMenuChoices(
-                                                options = SyncMode.entries,
-                                                selected = { it == currentSettings.mode },
-                                                label = { stringResource(it.labelRes) },
-                                            ) { mode ->
-                                                directionMenuExpanded = false
-                                                save(currentSettings.copy(mode = mode))
-                                            }
-                                        }
-                                    }
-                                },
-                            )
-                            SettingsDivider()
-                            ListItem(
-                                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                                headlineContent = { Text(stringResource(R.string.sync_auto_sync)) },
-                                trailingContent = {
-                                    Switch(
-                                        checked = currentSettings.autoSyncEnabled,
-                                        onCheckedChange = { save(currentSettings.copy(autoSyncEnabled = it)) },
-                                    )
-                                },
-                            )
-                        }
-                        SettingsSectionTitle(stringResource(R.string.sync_section_data))
-                        SettingsCard {
-                            syncSettingsDataRows(
-                                syncSettings = currentSettings,
-                                readerSettings = currentReaderSettings,
-                                sasayakiSettings = currentSasayakiSettings,
-                            ).forEachIndexed { index, row ->
-                                if (index > 0) {
-                                    SettingsDivider()
-                                }
-                                ListItem(
-                                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                                    headlineContent = { Text(stringResource(row.titleRes)) },
-                                    supportingContent = row.supportingTextRes?.let { labelRes ->
-                                        { Text(stringResource(labelRes)) }
-                                    },
-                                    trailingContent = {
-                                        Switch(
-                                            checked = row.checked,
-                                            onCheckedChange = { checked ->
-                                                when (row.kind) {
-                                                    SyncSettingsDataRowKind.UploadBooks ->
-                                                        save(currentSettings.copy(uploadBooks = checked))
-                                                    SyncSettingsDataRowKind.SyncStats ->
-                                                        saveReaderSettings(
-                                                            currentReaderSettings.copy(statisticsSyncEnabled = checked),
-                                                        )
-                                                    SyncSettingsDataRowKind.SyncAudiobookProgress ->
-                                                        saveSasayakiSettings { current -> current.copy(syncEnabled = checked) }
-                                                }
-                                            },
-                                        )
-                                    },
-                                )
-                                if (row.kind == SyncSettingsDataRowKind.SyncStats) {
-                                    SettingsDivider()
-                                    ListItem(
-                                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                                        headlineContent = { Text(stringResource(R.string.reader_statistics_sync_behaviour)) },
-                                        supportingContent = { Text(stringResource(R.string.reader_statistics_sync_behaviour_hint)) },
-                                        trailingContent = {
-                                            Box {
-                                                TextButton(onClick = { statisticsModeMenuExpanded = true }) {
-                                                    Text(stringResource(currentReaderSettings.statisticsSyncMode.labelRes))
-                                                }
-                                                HoshiVerticalMenu(expanded = statisticsModeMenuExpanded, onDismissRequest = { statisticsModeMenuExpanded = false }) {
-                                                    HoshiMenuChoices(
-                                                        options = StatisticsSyncMode.entries,
-                                                        selected = { it == currentReaderSettings.statisticsSyncMode },
-                                                        label = { stringResource(it.labelRes) },
-                                                    ) { mode ->
-                                                        statisticsModeMenuExpanded = false
-                                                        saveReaderSettings(currentReaderSettings.copy(statisticsSyncMode = mode))
-                                                    }
-                                                }
-                                            }
-                                        },
-                                    )
-                                }
-                            }
+                    SettingsMenuRow(
+                        label = stringResource(R.string.sync_provider),
+                        value = stringResource(currentSettings.provider.labelRes),
+                        options = SyncProvider.entries,
+                        isSelected = { it == currentSettings.provider },
+                        itemLabel = { stringResource(it.labelRes) },
+                        enabled = !isAuthorizing,
+                    ) { provider ->
+                        launchOperation(UiText.Resource(R.string.bookshelf_sync_failed)) {
+                            hoshiSync.changeProvider(provider)
                         }
                     }
                 }
             }
-            item {
-                if (!currentSettings.enabled) {
-                    return@item
-                }
-                SettingsCard {
-                    ListItem(
-                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                        headlineContent = { Text(stringResource(R.string.sync_google_drive)) },
-                        supportingContent = {
-                            Text(
-                                if (currentSettings.provider == SyncProvider.Gdrive && currentAuthStatus.isLinked && hoshiState.attachPending) {
-                                    stringResource(R.string.sync_status_choice_needed)
-                                } else {
-                                    currentAuthStatus.labelText()
-                                },
-                            )
-                        },
-                    )
-                    if (currentSettings.provider == SyncProvider.Ttu) {
-                        SettingsDivider()
+            if (!currentSettings.enabled) return@LazyColumn
+
+            if (currentSettings.provider == SyncProvider.Ttu) {
+                item {
+                    SettingsGroup {
                         Column(
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                            modifier = Modifier.settingsSegment().padding(horizontal = 16.dp, vertical = 12.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             val clientIdScrollState = rememberScrollState()
@@ -684,10 +499,23 @@ fun SyncSettingsView(
                         }
                     }
                 }
+            }
+            item {
+                SyncConnectionGroup(
+                    authStatus = currentAuthStatus,
+                    choiceNeeded = currentSettings.provider == SyncProvider.Gdrive && hoshiState.attachPending,
+                    showClearCache = screenState.showClearCacheAction,
+                    isAuthorizing = isAuthorizing,
+                    browserAuthorization = currentSettings.provider == SyncProvider.Gdrive &&
+                        currentAuthStatus != DriveAuthStatus.Connected && remember(googleAuth) { googleAuth.usesBrowserAuthorization() },
+                    onConnect = ::connectGoogleDrive,
+                    onClearCache = { showClearCacheConfirmation = true },
+                    onSignOut = { showSignOutConfirmation = true },
+                )
                 devicePrompt?.let { prompt ->
-                    SettingsCard {
+                    SettingsGroup(Modifier.padding(top = SettingsGroupSpacing)) {
                         Column(
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                            modifier = Modifier.settingsSegment().padding(horizontal = 16.dp, vertical = 14.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Text(
@@ -709,19 +537,10 @@ fun SyncSettingsView(
                                 style = MaterialTheme.typography.headlineSmall,
                                 fontWeight = FontWeight.SemiBold,
                             )
-                            HoshiOutlinedButton(
-                                onClick = {
-                                    context.copyTextToClipboard("Google device code", prompt.userCode)
-                                    copyMessage = resources.getString(R.string.sync_device_code_copied)
-                                },
-                            ) {
-                                Icon(
-                                    Icons.Rounded.ContentCopy,
-                                    contentDescription = null,
-                                    modifier = Modifier.padding(end = 8.dp),
-                                )
-                                Text(stringResource(R.string.action_copy_code))
-                            }
+                        }
+                        SettingsCopyRow(stringResource(R.string.action_copy_code)) {
+                            context.copyTextToClipboard("Google device code", prompt.userCode)
+                            copyMessage = resources.getString(R.string.sync_device_code_copied)
                         }
                     }
                 }
@@ -742,94 +561,94 @@ fun SyncSettingsView(
                     )
                 }
             }
-            item {
-                if (currentSettings?.enabled == true && currentSettings.provider == SyncProvider.Gdrive && currentAuthStatus?.isLinked == true) {
-                    SettingsCard {
-                        ListItem(
-                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                            headlineContent = { Text(stringResource(R.string.sync_transfer_concurrency)) },
-                            trailingContent = {
-                                Box {
-                                    TextButton(onClick = { concurrencyMenuExpanded = true }) { Text(currentSettings.transferConcurrency.toString()) }
-                                    HoshiVerticalMenu(expanded = concurrencyMenuExpanded, onDismissRequest = { concurrencyMenuExpanded = false }) {
-                                        HoshiMenuChoices(
-                                            options = (1..8).toList(),
-                                            selected = { it == currentSettings.transferConcurrency },
-                                            label = { it.toString() },
-                                        ) { count ->
-                                            concurrencyMenuExpanded = false
-                                            launchOperation(UiText.Resource(R.string.display_settings_save_failed)) {
-                                                repository.update { it.copy(transferConcurrency = count) }
+            if (currentSettings.provider == SyncProvider.Ttu) {
+                if (currentAuthStatus == DriveAuthStatus.Connected) {
+                    item {
+                        Column(verticalArrangement = Arrangement.spacedBy(SettingsGroupSpacing)) {
+                            SettingsSection(title = stringResource(R.string.sync_section_behaviour)) {
+                                SettingsMenuRow(
+                                    label = stringResource(R.string.sync_direction),
+                                    value = stringResource(currentSettings.mode.labelRes),
+                                    options = SyncMode.entries,
+                                    isSelected = { it == currentSettings.mode },
+                                    itemLabel = { stringResource(it.labelRes) },
+                                ) { mode ->
+                                    save(currentSettings.copy(mode = mode))
+                                }
+                                SettingsSwitchRow(
+                                    label = stringResource(R.string.sync_auto_sync),
+                                    checked = currentSettings.autoSyncEnabled,
+                                    onCheckedChange = { save(currentSettings.copy(autoSyncEnabled = it)) },
+                                )
+                            }
+                            SettingsSection(title = stringResource(R.string.sync_section_data)) {
+                                syncSettingsDataRows(
+                                    syncSettings = currentSettings,
+                                    readerSettings = currentReaderSettings,
+                                    sasayakiSettings = currentSasayakiSettings,
+                                ).forEach { row ->
+                                    SettingsSwitchRow(
+                                        label = stringResource(row.titleRes),
+                                        supportingText = row.supportingTextRes?.let { stringResource(it) },
+                                        checked = row.checked,
+                                        onCheckedChange = { checked ->
+                                            when (row.kind) {
+                                                SyncSettingsDataRowKind.UploadBooks ->
+                                                    save(currentSettings.copy(uploadBooks = checked))
+                                                SyncSettingsDataRowKind.SyncStats ->
+                                                    saveReaderSettings(
+                                                        currentReaderSettings.copy(statisticsSyncEnabled = checked),
+                                                    )
+                                                SyncSettingsDataRowKind.SyncAudiobookProgress ->
+                                                    saveSasayakiSettings { current -> current.copy(syncEnabled = checked) }
                                             }
+                                        },
+                                    )
+                                    if (row.kind == SyncSettingsDataRowKind.SyncStats) {
+                                        SettingsMenuRow(
+                                            label = stringResource(R.string.reader_statistics_sync_behaviour),
+                                            value = stringResource(currentReaderSettings.statisticsSyncMode.labelRes),
+                                            options = StatisticsSyncMode.entries,
+                                            isSelected = { it == currentReaderSettings.statisticsSyncMode },
+                                            itemLabel = { stringResource(it.labelRes) },
+                                            supportingText = stringResource(R.string.reader_statistics_sync_behaviour_hint),
+                                        ) { mode ->
+                                            saveReaderSettings(currentReaderSettings.copy(statisticsSyncMode = mode))
                                         }
                                     }
                                 }
-                            },
-                        )
-                        SettingsDivider()
-                        hoshiState.lastSync?.let { lastSync ->
-                            ListItem(
-                                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                                headlineContent = { Text(stringResource(R.string.sync_last_sync)) },
-                                trailingContent = { Text(DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(lastSync))) },
-                            )
-                            SettingsDivider()
-                        }
-                        SyncQueueSettingsControls(
-                            state = hoshiState,
-                            onOpenQueue = onOpenQueue,
-                            onSyncNow = {
-                                hoshiSync.setAttachDismissed(false)
-                                scope.launch { hoshiSync.sync() }
-                            },
-                        )
-                        SettingsDivider()
-                        TextButton(
-                            onClick = { showDownloadAllConfirmation = true },
-                            enabled = hoshiState.missingBooks > 0,
-                        ) {
-                            Text(stringResource(R.string.sync_download_all_books))
-                        }
-                    }
-                    hoshiState.errorMessage?.let { error ->
-                        TextButton(onClick = { operationError = error }) {
-                            Text(stringResource(R.string.sync_error_details), color = colorScheme.error)
+                            }
                         }
                     }
                 }
-            }
-            item {
-                if (!screenState.isContentReady || connectionActions == null || currentSettings?.enabled != true) {
-                    return@item
+                item { GoogleCloudOAuthSetupCard() }
+            } else if (currentAuthStatus.isLinked) {
+                item {
+                    SyncActionsGroup(
+                        state = hoshiState,
+                        onOpenQueue = onOpenQueue,
+                        onSyncNow = {
+                            hoshiSync.setAttachDismissed(false)
+                            scope.launch { hoshiSync.sync() }
+                        },
+                        onDownloadAll = { showDownloadAllConfirmation = true },
+                        onError = { operationError = it },
+                    )
                 }
-                Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
-                    if (connectionActions.showConnect) {
-                        Button(
-                            onClick = ::connectGoogleDrive,
-                            enabled = connectionActions.connectEnabled,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(stringResource(if (currentAuthStatus == DriveAuthStatus.RecoveryRequired) R.string.sync_restore_google_drive_authorization else R.string.sync_connect_google_drive))
+                item {
+                    SettingsGroup {
+                        SettingsMenuRow(
+                            label = stringResource(R.string.sync_transfer_concurrency),
+                            value = currentSettings.transferConcurrency.toString(),
+                            options = (1..8).toList(),
+                            isSelected = { it == currentSettings.transferConcurrency },
+                            itemLabel = { it.toString() },
+                        ) { count ->
+                            launchOperation(UiText.Resource(R.string.display_settings_save_failed)) {
+                                repository.update { it.copy(transferConcurrency = count) }
+                            }
                         }
                     }
-                    if (connectionActions.showSignOut) {
-                        HoshiOutlinedButton(
-                            onClick = { showSignOutConfirmation = true },
-                            enabled = connectionActions.signOutEnabled,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(stringResource(R.string.action_sign_out))
-                        }
-                    }
-                    if (screenState.showClearCacheAction) {
-                        HoshiOutlinedButton(
-                            onClick = { showClearCacheConfirmation = true },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(stringResource(R.string.sync_clear_cache))
-                        }
-                    }
-                    if (currentSettings.provider == SyncProvider.Ttu) GoogleCloudOAuthSetupCard()
                 }
             }
         }
@@ -837,7 +656,89 @@ fun SyncSettingsView(
 }
 
 @Composable
-internal fun SyncQueueSettingsControls(
+internal fun SyncConnectionGroup(
+    authStatus: DriveAuthStatus,
+    choiceNeeded: Boolean,
+    showClearCache: Boolean,
+    isAuthorizing: Boolean,
+    browserAuthorization: Boolean,
+    onConnect: () -> Unit,
+    onClearCache: () -> Unit,
+    onSignOut: () -> Unit,
+) {
+    val actions = syncConnectionActions(authStatus, isAuthorizing)
+    SettingsGroup {
+        SettingsItem(
+            headlineContent = { Text(stringResource(R.string.sync_status)) },
+            supportingContent = {
+                Text(
+                    if (choiceNeeded && authStatus.isLinked) stringResource(R.string.sync_status_choice_needed)
+                    else authStatus.labelText(),
+                )
+            },
+        )
+        if (actions.showConnect) {
+            val label = stringResource(
+                if (authStatus == DriveAuthStatus.RecoveryRequired) R.string.sync_restore_google_drive_authorization
+                else R.string.sync_connect_google_drive,
+            )
+            if (browserAuthorization) {
+                SettingsNavigationRow(label, external = true, enabled = actions.connectEnabled, onClick = onConnect)
+            } else {
+                SettingsActionRow(label, enabled = actions.connectEnabled, onClick = onConnect)
+            }
+        }
+        if (showClearCache) {
+            SettingsActionRow(
+                label = stringResource(R.string.sync_clear_cache),
+                color = MaterialTheme.colorScheme.error,
+                onClick = onClearCache,
+            )
+        }
+        if (actions.showSignOut) {
+            SettingsActionRow(
+                label = stringResource(R.string.action_sign_out),
+                color = MaterialTheme.colorScheme.error,
+                enabled = actions.signOutEnabled,
+                onClick = onSignOut,
+            )
+        }
+    }
+}
+
+@Composable
+internal fun SyncActionsGroup(
+    state: GoogleDriveSyncState,
+    onOpenQueue: () -> Unit,
+    onSyncNow: () -> Unit,
+    onDownloadAll: () -> Unit,
+    onError: (UiText) -> Unit,
+) {
+    SettingsGroup {
+        state.lastSync?.let { lastSync ->
+            SettingsItem(
+                headlineContent = { Text(stringResource(R.string.sync_last_sync)) },
+                trailingContent = { Text(DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(lastSync))) },
+            )
+        }
+        SyncQueueSettingsControls(state, onOpenQueue, onSyncNow)
+        SettingsActionRow(
+            label = stringResource(R.string.sync_download_all_books),
+            onClick = onDownloadAll,
+            enabled = state.missingBooks > 0,
+        )
+        state.errorMessage?.let { error ->
+            SettingsActionRow(
+                label = stringResource(R.string.sync_error_details),
+                color = MaterialTheme.colorScheme.error,
+                onClick = { onError(error) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun SyncQueueSettingsControls(
     state: GoogleDriveSyncState,
     onOpenQueue: () -> Unit,
     onSyncNow: () -> Unit,
@@ -845,63 +746,70 @@ internal fun SyncQueueSettingsControls(
     val colors = MaterialTheme.colorScheme
     val progress = state.progress
     val summaries = state.transferSummaries
-    val failed = state.queue.count { it.error != null }
-    Column {
-        ListItem(
-            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-            modifier = Modifier.clickable(onClick = onOpenQueue),
+    val hasQueue = state.queue.isNotEmpty()
+    val details: (@Composable () -> Unit)? = when {
+        summaries.isNotEmpty() -> ({
+            Column(Modifier.fillMaxWidth().padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                for ((direction, summary) in summaries.entries.sortedBy { it.key }) {
+                    SyncTransferSummaryView(direction, summary, Modifier.fillMaxWidth())
+                }
+            }
+        })
+        progress != null -> ({
+            HoshiLinearProgressIndicator(
+                progress = { progress.done.toFloat() / progress.total },
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+            )
+        })
+        else -> null
+    }
+    if (hasQueue) {
+        val failed = state.queue.count { it.error != null }
+        SettingsItem(
+            onClick = onOpenQueue,
             headlineContent = { Text(stringResource(R.string.sync_queue)) },
-            supportingContent = when {
-                summaries.isNotEmpty() -> ({
-                    Column(Modifier.fillMaxWidth().padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        for ((direction, summary) in summaries.entries.sortedBy { it.key }) {
-                            SyncTransferSummaryView(direction, summary, Modifier.fillMaxWidth())
-                        }
-                    }
-                })
-                progress != null -> ({
-                    LinearProgressIndicator(
-                        progress = { progress.done.toFloat() / progress.total },
-                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                    )
-                })
-                else -> null
-            },
+            supportingContent = details,
             trailingContent = {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     when {
                         progress != null -> Text(stringResource(R.string.sync_queue_progress, progress.done, progress.total))
                         failed > 0 -> Text(pluralStringResource(R.plurals.sync_queue_failed, failed, failed), color = colors.error)
-                        state.queue.isNotEmpty() -> Text(state.queue.size.toString())
-                        state.isCheckingForChanges -> Text(stringResource(R.string.sync_queue_checking_short))
-                        state.isSyncing -> Text(stringResource(R.string.sync_queue_syncing_section))
-                        else -> Text(stringResource(R.string.sync_queue_empty))
+                        else -> Text(state.queue.size.toString())
                     }
-                    Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = colors.onSurfaceVariant)
+                    SettingsNavigationIcon()
                 }
             },
         )
-        SettingsDivider()
-        Row(
-            Modifier.fillMaxWidth().padding(end = 16.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            TextButton(onClick = onSyncNow, enabled = !state.isSyncing) {
-                Text(stringResource(R.string.sync_now))
-            }
-            if (state.isSyncing) SyncBusyIndicator()
-        }
     }
+    SettingsItem(
+        headlineContent = {
+            Text(stringResource(R.string.sync_now), color = if (state.isSyncing) Color.Unspecified else colors.primary)
+        },
+        supportingContent = if (hasQueue) null else details,
+        onClick = onSyncNow,
+        enabled = !state.isSyncing,
+        trailingContent = {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (!hasQueue) {
+                    when {
+                        progress != null -> Text(stringResource(R.string.sync_queue_progress, progress.done, progress.total))
+                        state.isCheckingForChanges -> Text(stringResource(R.string.sync_queue_checking_short))
+                        state.isSyncing -> Text(stringResource(R.string.sync_queue_syncing_section))
+                    }
+                }
+                if (state.isSyncing) SyncBusyIndicator()
+            }
+        },
+    )
 }
 
 @Composable
 private fun GoogleCloudOAuthSetupCard() {
     val colorScheme = MaterialTheme.colorScheme
     val instructions = stringArrayResource(R.array.sync_device_code_instructions)
-    SettingsCard {
+    SettingsGroup {
         Column(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+            modifier = Modifier.settingsSegment().padding(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(
@@ -927,16 +835,6 @@ private fun GoogleCloudOAuthSetupCard() {
 }
 
 @Composable
-private fun SettingsSectionTitle(text: String) {
-    Text(
-        text = text,
-        style = MaterialTheme.typography.titleSmall,
-        color = MaterialTheme.colorScheme.primary,
-        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-    )
-}
-
-@Composable
 private fun GoogleCloudOAuthInstructionText(index: Int, instruction: String) {
     val linkColor = MaterialTheme.colorScheme.primary
     val text = buildAnnotatedString {
@@ -959,15 +857,20 @@ private fun SettingsLinkText(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    Text(
-        text = text,
-        style = MaterialTheme.typography.bodyMedium,
-        color = MaterialTheme.colorScheme.primary,
-        textDecoration = TextDecoration.Underline,
-        modifier = modifier.clickable {
-            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-        },
-    )
+    Row(
+        modifier = modifier.clickable { context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri())) },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = text,
+            modifier = Modifier.weight(1f, fill = false),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.primary,
+            textDecoration = TextDecoration.Underline,
+        )
+        SettingsNavigationIcon(external = true)
+    }
 }
 
 @Composable
@@ -1021,19 +924,6 @@ private fun AnnotatedString.Builder.appendLink(text: String, url: String, color:
         ),
     ) {
         append(text)
-    }
-}
-
-@Composable
-private fun CopyValueButton(label: String, value: String, onCopied: () -> Unit) {
-    val context = LocalContext.current
-    IconButton(
-        onClick = {
-            context.copyTextToClipboard(label, value)
-            onCopied()
-        },
-    ) {
-        Icon(Icons.Rounded.ContentCopy, contentDescription = stringResource(R.string.action_copy_code))
     }
 }
 
@@ -1103,30 +993,9 @@ internal fun syncSettingsDataRows(
     )
 }
 
-@Composable
-private fun SettingsCard(content: @Composable () -> Unit) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(24.dp),
-        color = hoshiSurfaces.group,
-        border = hoshiContainerBorder(),
-        tonalElevation = 0.dp,
-    ) {
-        Column(content = { content() })
-    }
-}
-
 private fun Context.copyTextToClipboard(label: String, value: String) {
     val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
     clipboard.setPrimaryClip(ClipData.newPlainText(label, value))
-}
-
-@Composable
-private fun SettingsDivider() {
-    HorizontalDivider(
-        modifier = Modifier.padding(horizontal = 16.dp),
-        color = MaterialTheme.colorScheme.outlineVariant,
-    )
 }
 
 @get:StringRes

@@ -1,6 +1,7 @@
 package moe.antimony.hoshi.dictionary
 
 import java.io.File
+import java.util.Collections
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import javax.inject.Inject
@@ -8,21 +9,24 @@ import kotlinx.serialization.json.Json
 import moe.antimony.hoshi.di.FilesDir
 import moe.antimony.hoshi.profiles.ProfileRepository
 
-internal class DictionaryStorageDataSource(
-    filesDir: File,
-    private val json: Json = defaultJson(),
-    private val profileRepository: ProfileRepository? = null,
+internal class DictionaryStorageDataSource @Inject constructor(
+    @FilesDir filesDir: File,
+    private val profileRepository: ProfileRepository,
 ) {
-    @Inject
-    constructor(@FilesDir filesDir: File, profileRepository: ProfileRepository) : this(
-        filesDir = filesDir,
-        json = defaultJson(),
-        profileRepository = profileRepository,
+    val effectiveProfile get() = profileRepository.state.value.effectiveProfile
+
+    // Key by the actual index contents, so a restore or replacement with the same path,
+    // length and timestamp is still detected. Never cache profile choices or directory lists.
+    private val parsedIndexes = Collections.synchronizedMap(
+        object : LinkedHashMap<String, DictionaryIndex>(16, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, DictionaryIndex>) =
+                size > 128
+        },
     )
 
     private val dictionariesDir = File(filesDir, "Dictionaries")
     private val configFile: File
-        get() = configFile()
+        get() = profileRepository.dictionaryConfigFile()
 
     fun loadDictionaries(type: DictionaryType): List<DictionaryInfo> {
         return loadDictionaries(
@@ -37,16 +41,12 @@ internal class DictionaryStorageDataSource(
         unconfiguredDictionariesEnabled = true,
     )
 
-    fun updatableDictionaries(): List<DictionaryUpdateCandidate> =
-        DictionaryType.entries.flatMap { type ->
-            loadDictionaries(type)
-                .filter { dictionary ->
-                    dictionary.index.isUpdatable &&
-                        dictionary.index.indexUrl.isNotBlank() &&
-                        dictionary.index.downloadUrl.isNotBlank()
-                }
-                .map { dictionary -> DictionaryUpdateCandidate(dictionary, type) }
+    fun loadDictionaries(): Map<DictionaryType, List<DictionaryInfo>> {
+        val config = loadConfig()
+        return DictionaryType.entries.associateWith { type ->
+            DictionaryManager.collectDictionaries(storedDictionaries(type), config.entriesForType(type))
         }
+    }
 
     fun configWithDictionaryEnabled(
         type: DictionaryType,
@@ -82,51 +82,13 @@ internal class DictionaryStorageDataSource(
             }
         }
 
-    fun configWithImportedDictionaryReplacing(
-        type: DictionaryType,
-        replacementFileName: String,
-        enabled: Boolean,
-        order: Int,
-        category: DictionaryCategory,
-    ): DictionaryConfig =
-        currentConfig().copyForType(type) {
-            val dictionaries = loadDictionaries(type)
-            val replacement = dictionaries.firstOrNull { dictionary ->
-                dictionary.path.name == replacementFileName
-            } ?: return@copyForType it
-            val ordered = dictionaries
-                .filterNot { dictionary -> dictionary.path.name == replacementFileName }
-                .toMutableList()
-            ordered.add(
-                order.coerceIn(0, ordered.size),
-                replacement.copy(isEnabled = enabled, category = category),
-            )
-            ordered.mapIndexed { index, dictionary ->
-                DictionaryConfig.DictionaryEntry(
-                    fileName = dictionary.path.name,
-                    isEnabled = if (dictionary.path.name == replacementFileName) enabled else dictionary.isEnabled,
-                    order = index,
-                    category = dictionary.category,
-                )
-            }
-        }
-
     fun saveConfigsWithUpdatedDictionaryReplacement(
         type: DictionaryType,
         oldFileName: String,
         replacementFileName: String,
-        enabled: Boolean,
-        order: Int,
-        category: DictionaryCategory,
     ) {
-        val profiles = profileRepository?.state?.value?.profiles
-        if (profiles == null) {
-            saveConfig(configWithImportedDictionaryReplacing(type, replacementFileName, enabled, order, category))
-            return
-        }
-
-        profiles.forEach { profile ->
-            val file = configFile(profile.id)
+        profileRepository.state.value.profiles.forEach { profile ->
+            val file = profileRepository.dictionaryConfigFile(profile.id)
             val current = loadConfig(file)
             val updated = current.withUpdatedDictionaryReplacement(type, oldFileName, replacementFileName)
             if (updated != current) {
@@ -136,15 +98,10 @@ internal class DictionaryStorageDataSource(
     }
 
     fun saveConfigFromStorage() {
-        val profiles = profileRepository?.state?.value?.profiles
-        if (profiles == null) {
-            saveConfig(currentConfig())
-            return
-        }
-
-        val activeProfileId = profileRepository.currentEffectiveProfileId
-        profiles.forEach { profile ->
-            val file = configFile(profile.id)
+        val state = profileRepository.state.value
+        val activeProfileId = state.effectiveProfile.id
+        state.profiles.forEach { profile ->
+            val file = profileRepository.dictionaryConfigFile(profile.id)
             val config = currentConfig(
                 configFile = file,
                 unconfiguredDictionariesEnabled = profile.id == activeProfileId,
@@ -190,7 +147,7 @@ internal class DictionaryStorageDataSource(
     }
 
     fun enabledDictionaryPaths(profileId: String): Map<DictionaryType, List<File>> {
-        val config = loadConfig(configFile(profileId))
+        val config = loadConfig(profileRepository.dictionaryConfigFile(profileId))
         return DictionaryType.entries.associateWith { type ->
             DictionaryManager.collectDictionaries(storedDictionaries(type), config.entriesForType(type))
                 .filter { it.isEnabled }
@@ -210,7 +167,10 @@ internal class DictionaryStorageDataSource(
             ?.filter { it.isDirectory }
             ?.mapNotNull { dictionaryDir ->
                 val index = runCatching {
-                    json.decodeFromString<DictionaryIndex>(File(dictionaryDir, "index.json").readText())
+                    val source = File(dictionaryDir, "index.json").readText()
+                    parsedIndexes[source] ?: json.decodeFromString<DictionaryIndex>(source).also {
+                        if (source.length <= 16 * 1024) parsedIndexes[source] = it
+                    }
                 }.getOrNull() ?: return@mapNotNull null
                 DictionaryInfo(index = index, path = dictionaryDir)
             }
@@ -275,17 +235,6 @@ internal class DictionaryStorageDataSource(
         )
     }
 
-    private fun configFile(profileId: String? = null): File =
-        if (profileRepository != null) {
-            if (profileId == null) {
-                profileRepository.dictionaryConfigFile()
-            } else {
-                profileRepository.dictionaryConfigFile(profileId)
-            }
-        } else {
-            File(dictionariesDir, "config.json")
-        }
-
     private fun loadConfig(file: File = configFile): DictionaryConfig =
         runCatching {
             if (!file.exists()) return EmptyDictionaryConfig
@@ -293,7 +242,7 @@ internal class DictionaryStorageDataSource(
         }.getOrDefault(EmptyDictionaryConfig)
 
     private companion object {
-        fun defaultJson(): Json = Json {
+        val json = Json {
             prettyPrint = true
             ignoreUnknownKeys = true
         }

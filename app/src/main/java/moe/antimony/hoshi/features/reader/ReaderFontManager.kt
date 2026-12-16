@@ -119,28 +119,10 @@ class ReaderFontManager @Inject constructor(
         }
     }
 
-    fun storedFont(name: String): ReaderFontInfo? = storedFonts().firstOrNull {
-        it.name == name || it.file.nameWithoutExtension == name
-    }
-
     fun fontFamilies(): List<ReaderFontFamily> = _libraryState.value.families
 
     fun refresh() {
         libraryLock.withLock { publishLibraryLocked() }
-    }
-
-    fun deleteFont(name: String) {
-        libraryLock.withLock {
-            val family = fontFamilies().firstOrNull {
-                it.source == ReaderFontSource.USER && (it.displayName == name || it.id == name)
-            }
-            if (family != null) {
-                deleteFamilyLocked(family.id)
-            } else {
-                storedFont(name)?.file?.delete()
-                publishLibraryLocked()
-            }
-        }
     }
 
     fun deleteFamily(familyId: String) {
@@ -154,23 +136,6 @@ class ReaderFontManager @Inject constructor(
             .distinctBy(File::getAbsolutePath)
             .forEach(File::delete)
         publishLibraryLocked()
-    }
-
-    fun isDefaultFont(name: String): Boolean =
-        name in defaultFonts || ReaderRecommendedFontCatalog.families.any { it.displayName == name }
-
-    fun webViewFontUrl(name: String): String? {
-        val legacy = storedFont(name)?.file
-        if (legacy != null) return localFontUrl(legacy)
-        legacyAliases[name]?.let { alias ->
-            val family = fontFamilies().firstOrNull { it.id == alias.familyId }
-            val variant = family?.variantForAlias(alias)
-            variant?.localFile?.let { return localFontUrl(it) }
-        }
-        val family = fontFamilies().firstOrNull { it.displayName == name || it.id == name } ?: return null
-        val variant = family.variants.firstOrNull { it.weight == 400 && !it.italic }
-            ?: family.variants.firstOrNull()
-        return variant?.localFile?.let(::localFontUrl)
     }
 
     fun allFontNames(): List<String> = fontFamilies()
@@ -224,11 +189,12 @@ class ReaderFontManager @Inject constructor(
         return (currentFaces + legacyFaces).distinct().joinToString(separator = "\n")
     }
 
-    fun resolveRenderSpec(
+    // The settings UI needs the same fallback as the renderer, without resolving local file URLs.
+    internal fun resolveFont(
         selectedFont: String,
         familyId: String? = null,
         variantId: String? = null,
-    ): ReaderFontRenderSpec {
+    ): Pair<ReaderFontFamily, ReaderFontVariant> {
         val families = fontFamilies()
         val explicitFamily = families.firstOrNull { it.id == familyId }
         val displayFamily = families.firstOrNull { it.displayName == selectedFont }
@@ -246,6 +212,19 @@ class ReaderFontManager @Inject constructor(
             ?: displayFamily
             ?: legacySelection?.first
             ?: families.first { it.id == systemMinchoFamilyId }
+        val variant = family.variants.firstOrNull { it.id == variantId }
+            ?: legacySelection?.second
+            ?: family.variants.firstOrNull { it.weight == 400 && !it.italic }
+            ?: family.variants.first()
+        return family to variant
+    }
+
+    fun resolveRenderSpec(
+        selectedFont: String,
+        familyId: String? = null,
+        variantId: String? = null,
+    ): ReaderFontRenderSpec {
+        val (family, variant) = resolveFont(selectedFont, familyId, variantId)
         if (family.source == ReaderFontSource.PUBLISHER) {
             return ReaderFontRenderSpec(
                 familyId = family.id,
@@ -258,10 +237,6 @@ class ReaderFontManager @Inject constructor(
                 revision = libraryState.value.revision,
             )
         }
-        val variant = family.variants.firstOrNull { it.id == variantId }
-            ?: legacySelection?.second
-            ?: family.variants.firstOrNull { it.weight == 400 && !it.italic }
-            ?: family.variants.first()
         val faces = family.variants.mapNotNull { item ->
             item.localFile?.let { file ->
                 ReaderFontFace(
@@ -536,7 +511,6 @@ class ReaderFontManager @Inject constructor(
         const val publisherVariantId = "publisher"
         const val systemMinchoFamilyId = "system:mincho"
         const val systemGothicFamilyId = "system:gothic"
-        val defaultFonts = listOf(defaultMinchoFont, defaultGothicFont)
         val systemWeights = listOf(300, 400, 500, 600, 700)
         private val fontAliasJson = Json { ignoreUnknownKeys = true }
 

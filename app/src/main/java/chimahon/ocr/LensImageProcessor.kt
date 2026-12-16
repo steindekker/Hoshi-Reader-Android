@@ -1,6 +1,7 @@
 package chimahon.ocr
 
 import android.graphics.Bitmap
+import androidx.core.graphics.scale
 import java.io.ByteArrayOutputStream
 import kotlin.math.min
 
@@ -46,5 +47,5 @@ private fun resizeIfNeeded(bitmap: Bitmap): Bitmap {
     val scale = min(IMAGE_MAX_DIMENSION.toFloat() / w, IMAGE_MAX_DIMENSION.toFloat() / h)
     val newW = (w * scale).toInt().coerceAtLeast(1)
     val newH = (h * scale).toInt().coerceAtLeast(1)
-    return Bitmap.createScaledBitmap(bitmap, newW, newH, true)
+    return bitmap.scale(newW, newH)
 }

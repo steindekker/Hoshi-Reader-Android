@@ -61,6 +61,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.graphics.withSave
 import moe.antimony.hoshi.ui.theme.hoshiContainerOutline
 import kotlin.math.cos
+import moe.antimony.hoshi.ui.HoshiLinearProgressIndicator
 import kotlin.math.sin
 
 @Composable
@@ -135,7 +136,7 @@ private fun BookSpineArtwork(
             Spacer(Modifier.height(statusHeight))
         } else Box(Modifier.fillMaxWidth().height(statusHeight), contentAlignment = Alignment.Center) {
             when {
-                book.downloadProgress != null -> LinearProgressIndicator(
+                book.downloadProgress != null -> HoshiLinearProgressIndicator(
                     progress = { book.downloadProgress.coerceIn(0.0, 1.0).toFloat() }, modifier = Modifier.fillMaxWidth(0.78f),
                 )
                 book.archived -> Icon(Icons.Rounded.Inventory2, androidx.compose.ui.res.stringResource(moe.antimony.hoshi.R.string.bookshelf_archive_icon), Modifier.size(13.dp), tint = lettering)
@@ -325,7 +326,7 @@ internal class PulledBookGeometry(
 internal fun SpineSlot(
     book: SpineBook, id: String, title: SpineTitleLayout, width: Dp, height: Dp, statusHeight: Dp,
     slotLeftDp: Int, rowWidthDp: Int, revealed: Boolean, ink: Boolean,
-    coverMode: BookshelfCoverMode, action: Modifier, sharedPull: State<Float>?, menuFocused: Boolean,
+    coverMode: BookshelfCoverMode, modifier: Modifier, sharedPull: State<Float>?, menuFocused: Boolean,
     menu: @Composable (FocusedBookPreview?) -> Unit,
 ) {
     val colors = rememberSpineColors(id, book.cover, coverMode, ink)
@@ -343,7 +344,7 @@ internal fun SpineSlot(
     }
     val (menuAnchor, menuBounds) = rememberBookMenuAnchor(menuFocused, if (menuFocused) menuGeometry.value.bounds() else null)
     Box(Modifier.width(width).height(height).zIndex(if (revealed) 2f else if (returning) 1f else 0f)
-        .then(action).then(menuAnchor)) {
+        .then(modifier).then(menuAnchor)) {
         if (revealed || returning) {
             val geometry = remember(binding, height, pull, slotLeftDp, rowWidthDp) {
                 derivedStateOf {

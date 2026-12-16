@@ -297,15 +297,21 @@ class AnkiRepositoryScreenshotTest {
         settingsRepository = object : AnkiSettingsRepository {
             override val settings: Flow<AnkiSettings> = MutableStateFlow(
                 AnkiSettings(
+                    cardFormats = listOf(
+                        AnkiCardFormat(
+                            id = "fixture",
+                            name = "Fixture",
+                            selectedDeckId = deck.id,
+                            selectedDeckName = deck.name,
+                            selectedNoteTypeId = noteType.id,
+                            selectedNoteTypeName = noteType.name,
+                            fieldMappings = mappings,
+                        ),
+                    ),
                     backendKind = AnkiBackendKind.AnkiConnect,
                     ankiConnectUrl = "https://anki.example.com",
-                    selectedDeckId = deck.id,
-                    selectedDeckName = deck.name,
-                    selectedNoteTypeId = noteType.id,
-                    selectedNoteTypeName = noteType.name,
                     availableDecks = listOf(deck),
                     availableNoteTypes = listOf(noteType),
-                    fieldMappings = mappings,
                 ),
             )
 

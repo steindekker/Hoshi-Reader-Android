@@ -2,12 +2,10 @@ package moe.antimony.hoshi.features.sync
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
-import androidx.compose.material.icons.rounded.HourglassTop
 import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
@@ -33,12 +31,18 @@ import moe.antimony.hoshi.LocalHoshiUiDependencies
 import moe.antimony.hoshi.R
 import moe.antimony.hoshi.features.bookshelf.BookCoverCard
 import moe.antimony.hoshi.features.bookshelf.BookshelfCoverMode
+import moe.antimony.hoshi.features.settings.SectionTitle
+import moe.antimony.hoshi.features.settings.SettingsGroupSpacing
+import moe.antimony.hoshi.features.settings.SettingsItem
+import moe.antimony.hoshi.features.settings.SettingsPageMargin
 import moe.antimony.hoshi.features.settings.StaticSettingsDetailScaffold
+import moe.antimony.hoshi.features.settings.settingsItems
 import moe.antimony.hoshi.ui.ErrorDetailsText
 import moe.antimony.hoshi.ui.HoshiAlertDialog
 import moe.antimony.hoshi.ui.UiText
+import moe.antimony.hoshi.ui.HoshiLoadingIndicator
+import moe.antimony.hoshi.ui.HoshiLinearProgressIndicator
 import moe.antimony.hoshi.ui.asString
-import moe.antimony.hoshi.ui.theme.LocalHoshiEInkMode
 
 @Composable
 internal fun SyncQueueView(onClose: () -> Unit, modifier: Modifier = Modifier) {
@@ -116,7 +120,7 @@ internal fun SyncQueueContent(state: GoogleDriveSyncState, onError: (UiText) -> 
         }
     } else null
     val loading = emptyMessage == R.string.sync_queue_checking || emptyMessage == R.string.sync_queue_syncing_books
-    Column(modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+    Column(modifier.fillMaxWidth().padding(SettingsPageMargin), verticalArrangement = Arrangement.spacedBy(SettingsGroupSpacing)) {
         if (!loading || state.transferSummaries.isNotEmpty()) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 SyncTransferSummaryView(SyncTransferDirection.Upload, state.transferSummaries[SyncTransferDirection.Upload], Modifier.weight(1f))
@@ -135,15 +139,18 @@ internal fun SyncQueueContent(state: GoogleDriveSyncState, onError: (UiText) -> 
                 Text(stringResource(emptyMessage), color = colors.onSurfaceVariant)
             }
         } else {
-            LazyColumn(modifier = Modifier.weight(1f), state = listState, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            LazyColumn(modifier = Modifier.weight(1f), state = listState) {
                 for (section in QueueSection.entries) {
                     val rows = groups[section] ?: continue
                     item(key = "section:$section") {
-                        Text(stringResource(section.title), Modifier.semantics { heading() },
-                            style = MaterialTheme.typography.titleSmall, color = colors.onSurfaceVariant)
+                        SectionTitle(
+                            stringResource(section.title),
+                            Modifier.padding(top = if (section == groups.keys.minOrNull()) 0.dp else SettingsGroupSpacing)
+                                .semantics { heading() },
+                        )
                     }
-                    items(rows, key = ::queueBookKey) { item ->
-                        SyncQueueRow(item, state.activeTransfers[item.key], item.key in syncing, onError)
+                    settingsItems(rows, key = ::queueBookKey) { item, shapes ->
+                        SyncQueueRow(item, shapes, state.activeTransfers[item.key], item.key in syncing, onError)
                     }
                 }
             }
@@ -153,13 +160,7 @@ internal fun SyncQueueContent(state: GoogleDriveSyncState, onError: (UiText) -> 
 
 @Composable
 internal fun SyncBusyIndicator() {
-    val modifier = Modifier.size(18.dp)
-    val color = MaterialTheme.colorScheme.onSurfaceVariant
-    if (LocalHoshiEInkMode.current) {
-        Icon(Icons.Rounded.HourglassTop, contentDescription = null, modifier = modifier, tint = color)
-    } else {
-        CircularProgressIndicator(modifier, color = color, strokeWidth = 2.dp)
-    }
+    HoshiLoadingIndicator(Modifier.size(18.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 @Composable
@@ -173,9 +174,10 @@ internal fun SyncTransferSummaryView(
         Text(stringResource(label, transferRate(summary?.bytesPerSecond ?: 0.0)), style = MaterialTheme.typography.bodyMedium)
         if (summary != null) {
             val color = MaterialTheme.colorScheme.onSurfaceVariant
-            summary.fraction?.let { fraction ->
-                LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
-            }
+            HoshiLinearProgressIndicator(
+                modifier = Modifier.fillMaxWidth(),
+                progress = summary.fraction?.let { fraction -> { fraction } },
+            )
             val done = transferSize(summary.doneBytes)
             val amount = summary.totalBytes?.let {
                 stringResource(R.string.sync_transfer_amount, done, transferSize(it))
@@ -191,21 +193,32 @@ internal fun SyncTransferSummaryView(
 }
 
 @Composable
-private fun SyncQueueRow(item: SyncQueueItem, active: SyncFileTransfer?, syncing: Boolean, onError: (UiText) -> Unit) {
+private fun SyncQueueRow(
+    item: SyncQueueItem,
+    shapes: ListItemShapes,
+    active: SyncFileTransfer?,
+    syncing: Boolean,
+    onError: (UiText) -> Unit,
+) {
     val colors = MaterialTheme.colorScheme
-    Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        BookCoverCard(
-            bookId = item.key,
-            title = item.title,
-            author = null,
-            coverSource = item.coverSource,
-            coverMode = BookshelfCoverMode.Show,
-            threeDimensional = false,
-            modifier = Modifier.width(34.dp).clearAndSetSemantics {},
-        )
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    val transfer = active ?: item.interruptedTransfer
+    SettingsItem(
+        shapes = shapes,
+        onClick = item.error?.let { error -> { onError(error) } },
+        leadingContent = {
+            BookCoverCard(
+                bookId = item.key,
+                title = item.title,
+                author = null,
+                coverSource = item.coverSource,
+                coverMode = BookshelfCoverMode.Show,
+                threeDimensional = false,
+                modifier = Modifier.width(34.dp).clearAndSetSemantics {},
+            )
+        },
+        headlineContent = {
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                (active?.direction ?: item.interruptedTransfer?.direction ?: item.direction)?.let { direction ->
+                (transfer?.direction ?: item.direction)?.let { direction ->
                     Icon(when (direction) {
                         SyncTransferDirection.Upload -> Icons.Rounded.ArrowUpward
                         SyncTransferDirection.Download -> Icons.Rounded.ArrowDownward
@@ -214,28 +227,26 @@ private fun SyncQueueRow(item: SyncQueueItem, active: SyncFileTransfer?, syncing
                 }
                 Text(item.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            val transfer = active ?: item.interruptedTransfer
-            if (transfer != null) {
-                SyncFileProgress(transfer, interrupted = active == null)
-            } else if (syncing) {
-                Text(stringResource(R.string.sync_transfer_preparing), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-            } else {
-                item.pendingBytes?.let {
-                    Text(transferSize(it), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+        },
+        supportingContent = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                when {
+                    transfer != null -> SyncFileProgress(transfer, interrupted = active == null)
+                    syncing -> Text(stringResource(R.string.sync_transfer_preparing))
+                    item.pendingBytes != null -> Text(transferSize(item.pendingBytes))
                 }
+                if (item.error != null) Text(stringResource(R.string.sync_error_details), color = colors.error)
             }
-            item.error?.let { error ->
-                TextButton(onClick = { onError(error) }) { Text(stringResource(R.string.sync_error_details), color = colors.error) }
-            }
-        }
-    }
+        },
+    )
 }
 
 @Composable
 private fun SyncFileProgress(transfer: SyncFileTransfer, interrupted: Boolean) {
     val colors = MaterialTheme.colorScheme
-    LinearProgressIndicator(
-        progress = { transfer.fraction ?: 0f },
+    HoshiLinearProgressIndicator(
+        progress = transfer.fraction?.let { fraction -> { fraction } },
+        active = !interrupted,
         modifier = Modifier.fillMaxWidth(),
         color = if (interrupted) colors.onSurfaceVariant else colors.primary,
     )

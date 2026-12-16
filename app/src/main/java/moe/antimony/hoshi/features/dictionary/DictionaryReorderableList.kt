@@ -1,6 +1,5 @@
 package moe.antimony.hoshi.features.dictionary
 
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.AnchoredDraggableDefaults
@@ -45,7 +44,9 @@ import androidx.compose.ui.unit.dp
 import moe.antimony.hoshi.R
 import moe.antimony.hoshi.dictionary.DictionaryInfo
 import moe.antimony.hoshi.dictionary.DictionaryType
+import moe.antimony.hoshi.ui.HoshiRemovalDialog
 import moe.antimony.hoshi.ui.ReorderDragHandle
+import moe.antimony.hoshi.ui.ReorderGestures
 import moe.antimony.hoshi.ui.ReorderableGroup
 import moe.antimony.hoshi.ui.ReorderableLazyColumn
 import moe.antimony.hoshi.ui.reorderableItemShape
@@ -63,10 +64,19 @@ internal fun DictionaryReorderableList(
     onMove: (fromIndex: Int, toIndex: Int) -> Unit,
     onEnabledChange: (DictionaryInfo, Boolean) -> Unit,
     onDelete: (DictionaryInfo) -> Unit,
+    onDraggingChange: ((Boolean) -> Unit)? = null,
     emptyContent: @Composable () -> Unit,
     header: @Composable () -> Unit,
 ) {
     var revealedFileName by remember(profileId, type) { mutableStateOf<String?>(null) }
+    var pendingDelete by remember(profileId, type, dictionaries, enabled) { mutableStateOf<DictionaryInfo?>(null) }
+    pendingDelete?.let { dictionary ->
+        HoshiRemovalDialog(
+            title = stringResource(R.string.dictionary_delete_title, dictionary.index.title),
+            onDismiss = { pendingDelete = null },
+            onConfirm = { onDelete(dictionary) },
+        )
+    }
     LaunchedEffect(dictionaries) {
         if (dictionaries.none { it.path.name == revealedFileName }) revealedFileName = null
     }
@@ -84,7 +94,7 @@ internal fun DictionaryReorderableList(
         rowHeight = 72.dp,
         horizontalPadding = 16.dp,
         onDragStarted = { revealedFileName = null },
-    ) { dictionary, handle, longPress, lifted, reordering ->
+    ) { dictionary, gestures, lifted, reordering ->
         if (lifted) {
             DictionaryRowContent(
                 dictionary = dictionary,
@@ -100,7 +110,7 @@ internal fun DictionaryReorderableList(
                 onDelete = {
                     if (!reordering) {
                         revealedFileName = null
-                        onDelete(dictionary)
+                        pendingDelete = dictionary
                     }
                 },
                 isRevealed = revealedFileName == key,
@@ -113,12 +123,15 @@ internal fun DictionaryReorderableList(
                 },
                 enabled = enabled,
                 swipeEnabled = !reordering && enabled,
-                handle = handle,
-                longPress = longPress,
+                gestures = gestures,
             )
         }
     }
-    ReorderableLazyColumn(groups = listOf(group), listState = listState) { reorder ->
+    ReorderableLazyColumn(
+        groups = listOf(group),
+        listState = listState,
+        onDraggingChange = onDraggingChange,
+    ) { reorder ->
         item { header() }
         if (dictionaries.isEmpty()) item { emptyContent() }
         with(reorder) { reorderableItems(group) }
@@ -140,8 +153,7 @@ private fun DictionaryRow(
     onRevealChange: (Boolean) -> Unit,
     enabled: Boolean,
     swipeEnabled: Boolean,
-    handle: Modifier,
-    longPress: Modifier,
+    gestures: ReorderGestures,
 ) {
     val colorScheme = MaterialTheme.colorScheme
     val density = LocalDensity.current
@@ -159,19 +171,20 @@ private fun DictionaryRow(
             anchors = anchors,
         )
     }
+    val settleSpec = MaterialTheme.motionScheme.fastSpatialSpec<Float>()
     val flingBehavior = AnchoredDraggableDefaults.flingBehavior(
         state = revealState,
         positionalThreshold = { distance -> distance * 0.45f },
-        animationSpec = tween(durationMillis = 180),
+        animationSpec = settleSpec,
     )
 
-    LaunchedEffect(isRevealed) {
+    LaunchedEffect(isRevealed, settleSpec) {
         val target = if (isRevealed) {
             DictionarySwipeRevealValue.Revealed
         } else {
             DictionarySwipeRevealValue.Covered
         }
-        revealState.animateTo(target, tween(durationMillis = 180))
+        revealState.animateTo(target, settleSpec)
     }
 
     LaunchedEffect(revealState.currentValue) {
@@ -209,10 +222,9 @@ private fun DictionaryRow(
             }
         }
 
-        val offsetX = revealState.requireOffset().roundToInt()
         Surface(
             modifier = Modifier
-                .offset { IntOffset(offsetX, 0) }
+                .offset { IntOffset(revealState.requireOffset().roundToInt(), 0) }
                 .anchoredDraggable(
                     state = revealState,
                     orientation = Orientation.Horizontal,
@@ -232,8 +244,7 @@ private fun DictionaryRow(
                 dictionary = dictionary,
                 onEnabledChange = onEnabledChange,
                 enabled = enabled,
-                handle = handle,
-                longPress = longPress,
+                gestures = gestures,
             )
         }
     }
@@ -244,8 +255,7 @@ private fun DictionaryRowContent(
     dictionary: DictionaryInfo,
     onEnabledChange: ((Boolean) -> Unit)?,
     enabled: Boolean,
-    handle: Modifier = Modifier,
-    longPress: Modifier = Modifier,
+    gestures: ReorderGestures = ReorderGestures(),
     lifted: Boolean = false,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -258,14 +268,14 @@ private fun DictionaryRowContent(
     ) {
         ReorderDragHandle(
             description = stringResource(R.string.dictionary_reorder_action),
-            modifier = handle,
+            modifier = gestures.handle,
             lifted = lifted,
         )
         Column(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxHeight()
-                .then(longPress)
+                .then(gestures.longPress)
                 .padding(start = 6.dp, end = 12.dp),
             verticalArrangement = Arrangement.Center,
         ) {

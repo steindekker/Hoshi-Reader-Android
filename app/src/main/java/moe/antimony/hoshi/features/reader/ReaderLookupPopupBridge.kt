@@ -27,7 +27,6 @@ import moe.antimony.hoshi.features.anki.AnkiViewModel
 import moe.antimony.hoshi.features.audio.AudioRequestHandler
 import moe.antimony.hoshi.features.dictionary.DictionaryImageRequestHandler
 import moe.antimony.hoshi.features.dictionary.LookupPopupAssets
-import moe.antimony.hoshi.features.dictionary.LookupPopupHtml
 import moe.antimony.hoshi.features.dictionary.LookupPopupItem
 import moe.antimony.hoshi.features.dictionary.LookupPopupLayout
 import moe.antimony.hoshi.features.dictionary.popupSelectionOffsetY
@@ -255,6 +254,8 @@ internal sealed class ReaderLookupPopupBridgeMessage {
         override val messageId: String?,
         val formatId: String,
         val payloadJson: String,
+        val hasPopupSelection: Boolean = false,
+        val hasSelectedGlossary: Boolean = false,
     ) : ReaderLookupPopupBridgeMessage()
 
     data class MineWithOptions(
@@ -397,6 +398,8 @@ internal sealed class ReaderLookupPopupBridgeMessage {
                         messageId = messageId ?: return null,
                         formatId = body.string("formatId") ?: return null,
                         payloadJson = body["payload"]?.takeIf { it !is JsonNull }?.toString() ?: return null,
+                        hasPopupSelection = !(body.obj("payload")?.get("popupSelectionText") as? JsonPrimitive)?.contentOrNull.isNullOrEmpty(),
+                        hasSelectedGlossary = !(body.obj("payload")?.get("selectedDictionary") as? JsonPrimitive)?.contentOrNull.isNullOrBlank(),
                     )
                 }
                 "mineWithOptions" -> {

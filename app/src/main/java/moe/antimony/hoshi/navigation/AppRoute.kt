@@ -95,4 +95,8 @@ enum class SettingsDetailSection {
     About,
     Dependencies,
     Acknowledgements,
+    Audio,
+    Sasayaki,
+    Backup,
+    BookCoverWallpaper,
 }

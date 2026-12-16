@@ -1,5 +1,6 @@
 package moe.antimony.hoshi.epub
 
+import java.nio.file.Files
 import kotlinx.coroutines.Dispatchers
 import moe.antimony.hoshi.features.sync.Timestamped
 import moe.antimony.hoshi.features.sync.TtuStatistics
@@ -12,6 +13,62 @@ import org.junit.rules.TemporaryFolder
 
 class BookStatisticsStoreTest {
     @get:Rule val temporary = TemporaryFolder()
+
+    @Test fun displayMetadataAndCorruptArchiveRemovalInvalidateStatisticsButAccessTimeDoesNot() = runBlocking {
+        val files = temporary.newFolder()
+        val books = BookRepository(files)
+        val root = books.createBookDirectory("title")
+        val record = BookMetadata("id", title = "Original", folder = root.name, lastAccess = 0.0)
+        books.saveMetadata(root, record)
+        val store = books.statisticsStore
+        val initial = store.changes.value
+        books.saveMetadata(root, record.copy(lastAccess = 1234.0))
+        assertEquals(initial, store.changes.value)
+        books.saveMetadata(root, record.copy(renamedTitle = "Renamed"))
+        assertEquals(initial + 1, store.changes.value)
+        val archive = files.resolve("Books/statistics_archive/broken").apply { mkdirs() }
+        archive.resolve("statistics.json").writeText("{")
+        store.clearArchive()
+        assertFalse(archive.exists())
+        assertEquals(initial + 2, store.changes.value)
+    }
+
+    @Test fun danglingArchiveMetadataIsNotAnEmptyDestination() = runBlocking {
+        val files = temporary.newFolder()
+        val books = BookRepository(files)
+        val source = books.createBookDirectory("book")
+        books.saveMetadata(source, BookMetadata("book", lastAccess = 0.0))
+        val destination = files.resolve("Books/statistics_archive/book").apply { mkdirs() }
+        val metadata = destination.resolve("metadata.json").toPath()
+        Files.createSymbolicLink(metadata, destination.resolve("unavailable").toPath())
+        try {
+            val failure = runCatching { books.deleteBook(source) }.exceptionOrNull()
+            assertTrue(failure is BookMetadataReadException)
+            assertTrue(source.isDirectory)
+            assertTrue(Files.isSymbolicLink(metadata))
+            assertTrue(books.statisticsStore.loadArchiveSummary().readErrors.isNotEmpty())
+        } finally {
+            Files.deleteIfExists(metadata)
+        }
+        Unit
+    }
+
+    @Test fun aDamagedArchiveCannotChangeLiveSessionsDuringRestoreOrEdit() = runBlocking {
+        val files = temporary.newFolder()
+        val books = BookRepository(files)
+        val active = books.createBookDirectory("book")
+        val archive = files.resolve("Books/statistics_archive/book").apply { mkdirs() }
+        val store = books.statisticsStore
+        store.applySessions(active, mapOf("live" to Timestamped(1, ReadingSession(0, 1, 10))))
+        store.applySessions(archive, mapOf("other" to Timestamped(2, ReadingSession(0, 1, 20))))
+        val original = active.resolve("statistics.json").readText()
+        archive.resolve("metadata.json").writeText("{")
+        assertTrue(runCatching { store.restore("book") }.exceptionOrNull() is BookMetadataReadException)
+        assertTrue(runCatching { store.edit(id = "live", folder = "book", characters = 99, readingTime = null) }.exceptionOrNull() is BookMetadataReadException)
+        assertEquals(original, active.resolve("statistics.json").readText())
+        assertTrue(archive.resolve("statistics.json").exists())
+        assertEquals("{", archive.resolve("metadata.json").readText())
+    }
 
     @Test fun readingArchiveEligibilityDoesNotMigrateLegacyStatistics() = runBlocking {
         val files = temporary.newFolder()

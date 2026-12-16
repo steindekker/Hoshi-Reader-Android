@@ -1,12 +1,12 @@
 package moe.antimony.hoshi.features.dictionary
 
+import androidx.core.graphics.drawable.toDrawable
 import moe.antimony.hoshi.features.display.DisplayAccentSource
 import moe.antimony.hoshi.features.reader.ReaderSettingsHostError
 import moe.antimony.hoshi.features.reader.ReaderSettingsHostViewModel
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.graphics.Color
-import android.graphics.drawable.ColorDrawable
 import android.os.Bundle
 import android.webkit.WebView
 import moe.antimony.hoshi.ui.theme.HoshiWebView
@@ -139,7 +139,7 @@ class ProcessTextLookupActivity : AppCompatActivity() {
         if (savedInstanceState == null) dependencies.lookupHistory.record(request.query)
 
         WindowCompat.setDecorFitsSystemWindows(window, false)
-        window.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        window.setBackgroundDrawable(Color.TRANSPARENT.toDrawable())
         setFinishOnTouchOutside(true)
 
         setContent {
@@ -198,7 +198,7 @@ private fun ProcessTextLookupOverlay(
         WindowInsets.statusBars.getTop(this).toDp().value
     }
     val ankiViewModel: AnkiViewModel = hiltViewModel()
-    val ankiUiState by ankiViewModel.uiState.collectAsStateWithLifecycle()
+    val ankiUiState by ankiViewModel.popupUiState.collectAsStateWithLifecycle()
     RefreshAnkiPopupDuplicates(iframeHostWebView, ankiViewModel, ankiUiState.popupSettings.useAnkiConnect)
     val assets = remember(context) { LookupPopupAssets.load(context) }
     val fontLibraryState by dependencies.readerFontManager.libraryState.collectAsStateWithLifecycle()
@@ -453,8 +453,11 @@ private fun ProcessTextLookupOverlay(
                 }
                 is ReaderLookupPopupBridgeMessage.ShowNotes -> {
                     val messageId = message.messageId ?: return
+                    val miningContext = popupById(message.popupId)?.state?.ankiContext ?: return
                     ankiViewModel.showNotesAsync(
-                        message.formatId, message.valuesByHandlebar, message.noteId,
+                        message.formatId,
+                        message.valuesByHandlebar.withAnkiMiningContext(miningContext),
+                        message.noteId,
                         onError = { ankiOperationError = it },
                     ) { shown ->
                         replyIframeMessage(message.popupId, messageId, shown.toString())

@@ -14,7 +14,6 @@ import moe.antimony.hoshi.content.ContentLanguageProfile
 import moe.antimony.hoshi.epub.BookInfo
 import moe.antimony.hoshi.epub.EpubBook
 import moe.antimony.hoshi.epub.EpubChapter
-import moe.antimony.hoshi.epub.ReadingStatistics
 import moe.antimony.hoshi.epub.SasayakiMatch
 import moe.antimony.hoshi.features.dictionary.LookupPopupItem
 import moe.antimony.hoshi.features.dictionary.LookupPopupState
@@ -28,6 +27,30 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ReaderWebViewStateHolderTest {
+    @Test
+    fun fullscreenImagesReturnToContentsOrLeaveTheReadingPageInFocus() {
+        val holder = stateHolder()
+        val image = ReaderFullscreenImage("cover", ReaderWebResource("image/png", null, byteArrayOf(1)))
+        holder.openGoToFromMenu()
+        holder.selectGoToTab(ReaderGoToTab.Gallery)
+        holder.showFullscreenImage(image)
+        assertEquals(image, holder.fullscreenImage)
+        holder.dismissFullscreenImage()
+        assertNull(holder.fullscreenImage)
+        assertTrue(holder.showGoTo)
+        assertEquals(ReaderGoToTab.Gallery, holder.selectedGoToTab)
+        assertFalse(holder.focusMode)
+
+        holder.dismissGoTo()
+        holder.showReaderMenu()
+        holder.showFullscreenImage(image)
+        assertTrue(holder.focusMode)
+        assertFalse(holder.showReaderMenu)
+        holder.dismissFullscreenImage()
+        assertTrue(holder.focusMode)
+        assertFalse(holder.showGoTo)
+    }
+
     @Test
     fun syncedBookmarkRestoresSamePositionWithoutAddingJumpHistory() {
         val holder = stateHolder(initialIndex = 2)
@@ -429,30 +452,13 @@ class ReaderWebViewStateHolderTest {
     }
 
     @Test
-    fun restoreLoadingUsesBehindChromeStaticSpinnerImmediatelyWhileRestoring() {
+    fun restorationStartsOnOpenAndRestartsWhenChangingChapters() {
         val holder = stateHolder(initialIndex = 2)
-
-        assertEquals(
-            ReaderRestoreLoadingPresentation.BehindChromeStaticSpinner,
-            readerRestoreLoadingPresentation(
-                isWebViewRestoring = holder.isWebViewRestoring,
-            ),
-        )
-
+        assertTrue(holder.isWebViewRestoring)
         holder.markWebViewRestored()
-        assertNull(
-            readerRestoreLoadingPresentation(
-                isWebViewRestoring = holder.isWebViewRestoring,
-            ),
-        )
-
+        assertFalse(holder.isWebViewRestoring)
         holder.goToNextChapter(lastIndex = 3)
-        assertEquals(
-            ReaderRestoreLoadingPresentation.BehindChromeStaticSpinner,
-            readerRestoreLoadingPresentation(
-                isWebViewRestoring = holder.isWebViewRestoring,
-            ),
-        )
+        assertTrue(holder.isWebViewRestoring)
     }
 
     @Test
@@ -1192,11 +1198,11 @@ class ReaderWebViewStateHolderTest {
 
         assertEquals(ReaderGoToTab.Gallery, holder.selectedGoToTab)
 
-        holder.selectGoToTab(ReaderGoToTab.Search)
+        holder.selectGoToTab(ReaderGoToTab.Highlights)
         holder.dismissGoTo()
         holder.openGoToFromMenu()
 
-        assertEquals(ReaderGoToTab.Search, holder.selectedGoToTab)
+        assertEquals(ReaderGoToTab.Highlights, holder.selectedGoToTab)
     }
 
     @Test

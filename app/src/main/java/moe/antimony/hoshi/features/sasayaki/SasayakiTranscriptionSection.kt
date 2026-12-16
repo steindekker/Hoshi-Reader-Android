@@ -4,7 +4,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SecondaryTabRow
 import androidx.compose.material3.Tab
@@ -22,9 +21,12 @@ import kotlin.math.ceil
 import kotlin.math.roundToLong
 import moe.antimony.hoshi.R
 import moe.antimony.hoshi.features.reader.ReaderSheetErrorMessage
+import moe.antimony.hoshi.ui.HoshiDestructiveButton
+import moe.antimony.hoshi.ui.HoshiDestructiveDialog
 import moe.antimony.hoshi.ui.HoshiAlertDialog as AlertDialog
 import moe.antimony.hoshi.ui.HoshiButton
 import moe.antimony.hoshi.ui.HoshiChoiceButtonGroup
+import moe.antimony.hoshi.ui.HoshiLinearProgressIndicator
 import moe.antimony.hoshi.ui.asString
 
 @Composable
@@ -124,11 +126,11 @@ internal fun SasayakiTranscriptionSection(
                     else -> null
                 }
                 if (state.stage != SasayakiTranscriptionStage.AwaitingDownload) {
-                    if (progress != null) {
-                        LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
-                    } else {
-                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                    }
+                    HoshiLinearProgressIndicator(
+                        modifier = Modifier.fillMaxWidth(),
+                        progress = progress?.let { value -> { value } },
+                        active = state.running,
+                    )
                 }
                 if (showAudioProgress) {
                     Text(
@@ -158,9 +160,11 @@ internal fun SasayakiTranscriptionSection(
                         Text(stringResource(state.actionLabelRes))
                     }
                     if (state.hasTranscript) {
-                        TextButton(onClick = onRequestClear, enabled = enabled && !state.controlsLocked) {
-                            Text(stringResource(R.string.sasayaki_transcription_clear))
-                        }
+                        HoshiDestructiveButton(
+                            onClick = onRequestClear,
+                            enabled = enabled && !state.controlsLocked,
+                            label = stringResource(R.string.sasayaki_transcription_clear),
+                        )
                     }
                 }
             }
@@ -183,18 +187,13 @@ internal fun SasayakiTranscriptionSection(
         )
     }
     if (showDialogs && state.showClearConfirmation) {
-        AlertDialog(
-            onDismissRequest = onDismissClear,
-            title = { Text(stringResource(R.string.sasayaki_transcription_clear_confirmation)) },
-            text = { Text(stringResource(R.string.sasayaki_transcription_clear_message)) },
-            confirmButton = {
-                TextButton(onClick = onConfirmClear, enabled = !state.controlsLocked) {
-                    Text(stringResource(R.string.action_clear), color = MaterialTheme.colorScheme.error)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = onDismissClear) { Text(stringResource(R.string.action_cancel)) }
-            },
+        HoshiDestructiveDialog(
+            title = stringResource(R.string.sasayaki_transcription_clear_confirmation),
+            message = stringResource(R.string.sasayaki_transcription_clear_message),
+            label = stringResource(R.string.action_clear),
+            onDismiss = onDismissClear,
+            enabled = !state.controlsLocked,
+            onConfirm = onConfirmClear,
         )
     }
 }

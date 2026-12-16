@@ -117,19 +117,22 @@ class SetupDownloadTest {
     @Test
     fun seamlessFormatIsWrittenOnlyWhenEveryFormatIsUnmapped() {
         val empty = AnkiSettings(
-            cardFormats = listOf(defaultAnkiCardFormat("first"), defaultAnkiCardFormat("second")),
-            tags = "old",
+            cardFormats = listOf(
+                defaultAnkiCardFormat("first").copy(tags = "old"),
+                defaultAnkiCardFormat("second"),
+            ),
         )
         val written = empty.withSeamlessFormatIfUnmapped()
         assertEquals(listOf("first"), written.cardFormats.map { it.id })
-        assertEquals(AnkiFieldTemplates.HoshiNoteType, written.selectedNoteTypeName)
-        assertEquals(AnkiFieldTemplates.HoshiDeckName, written.selectedDeckName)
-        assertEquals("{definition}", written.fieldMappings["Meaning"])
-        assertEquals("{sentence-pitch}", written.fieldMappings["Sentence"])
-        assertEquals("hoshi", written.tags)
+        val format = written.cardFormats.single()
+        assertEquals(AnkiFieldTemplates.HoshiNoteType, format.selectedNoteTypeName)
+        assertEquals(AnkiFieldTemplates.HoshiDeckName, format.selectedDeckName)
+        assertEquals("{definition}", format.fieldMappings["Meaning"])
+        assertEquals("{sentence-pitch}", format.fieldMappings["Sentence"])
+        assertEquals("hoshi", format.tags)
 
-        val mapped = defaultAnkiCardFormat("kept").copy(fieldMappings = mapOf("Term" to "{expression}"))
-        val custom = AnkiSettings(cardFormats = listOf(defaultAnkiCardFormat("empty"), mapped), tags = "keep")
+        val mapped = defaultAnkiCardFormat("kept").copy(fieldMappings = mapOf("Term" to "{expression}"), tags = "keep")
+        val custom = AnkiSettings(cardFormats = listOf(defaultAnkiCardFormat("empty"), mapped))
         assertSame(custom, custom.withSeamlessFormatIfUnmapped())
     }
 

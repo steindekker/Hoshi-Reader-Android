@@ -228,7 +228,9 @@ internal object LookupPopupHtml {
                     window.disablePopupImageViewportMaxHeight = true;
                     window.audioEnableAutoplay = ${audioSettings.enableAutoplay};
                     window.audioPlaybackMode = "${audioSettings.playbackMode.rawValue}";
-                    window.needsAudio = ${ankiSettings.needsAudio};
+                    window.selectionPreview = "${ankiSettings.selectionPreview}";
+                    window.glossaryPreview = "${ankiSettings.glossaryPreview}";
+                    window.usesSelectedGlossary = ${ankiSettings.usesSelectedGlossary};
                     window.allowDupes = ${ankiSettings.allowDupes};
                     window.preventAccidentalDuplicates = ${ankiSettings.preventAccidentalDuplicates};
                     window.useAnkiConnect = ${ankiSettings.useAnkiConnect};
@@ -607,6 +609,9 @@ private fun ankiFormatsJson(settings: AnkiPopupSettings) = buildJsonArray {
             put("id", format.id)
             put("icon", format.icon.popupName)
             put("isValid", format.isValid)
+            if (format.needsAudio) put("needsAudio", true)
+            if (format.selectionFallbackNeedsAudio) put("selectionFallbackNeedsAudio", true)
+            if (format.glossaryFallbackNeedsAudio) put("glossaryFallbackNeedsAudio", true)
         })
     }
 }

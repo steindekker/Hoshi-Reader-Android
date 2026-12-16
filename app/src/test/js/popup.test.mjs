@@ -359,6 +359,27 @@ test('Anki aggregate glossary excludes categorized dictionaries while explicit g
     assert.match(single['Excluded [2026]'], /hidden from aggregate/);
     assert.match(single.Included, /included definition/);
 
+    const entry = context.window.lookupEntries[0];
+    assert.equal(context.duplicateValuesForEntry(entry, 0).selectionDetails, undefined);
+    context.window.selectionPreview = 'Glossaries';
+    const details = JSON.parse(context.duplicateValuesForEntry(entry, 0).selectionDetails);
+    assert.equal(details.glossary, aggregate);
+    assert.deepEqual(JSON.parse(details.singleGlossaries), { ...single });
+    context.window.hoshiSelection = { selection: { text: 'chosen' } };
+    const selected = context.duplicateValuesForEntry(entry, 0);
+    assert.equal(selected['{popup-selection-text}'], 'chosen');
+    assert.equal(selected.selectionDetails, undefined);
+    context.window.usesSelectedGlossary = true;
+    context.window.glossaryPreview = 'Glossaries';
+    const fallback = context.duplicateValuesForEntry(entry, 0);
+    assert.equal(fallback['{selected-glossary}'], '');
+    assert.equal(JSON.parse(fallback.selectionDetails).glossary, aggregate);
+    vm.runInContext("selectedDictionaries[0] = { name: 'Included' };", context);
+    const selectedDetails = JSON.parse(context.duplicateValuesForEntry(entry, 0).selectionDetails);
+    assert.equal(selectedDetails.selectedDictionary, 'Included');
+    assert.equal(selectedDetails.glossary, undefined);
+    assert.deepEqual(JSON.parse(selectedDetails.singleGlossaries), { Included: single.Included });
+
     context.window.excludedDictionaries = ['Excluded [2026]', 'Included'];
     assert.doesNotMatch(context.constructGlossaryHtml(0), /<li|<style>/);
     context.window.excludedDictionaries = [];
@@ -1664,6 +1685,84 @@ test('created card turns the add button into opening that note', async () => {
     assert.equal(showNotesMessages[0].noteId, 42);
 });
 
+test('mining, duplicate checks and show notes share escaped ruby and preserve plain furigana', async () => {
+    const { context, mineEntryMessages, showNotesMessages } = popupContext();
+    for (const [expression, reading, ruby, plain] of [
+        ['食べ物', 'たべもの', '<ruby>食<rt>た</rt></ruby>べ<ruby>物<rt>もの</rt></ruby>', '食[た]べ 物[もの]'],
+        ['食べる', 'たべる', '<ruby>食<rt>た</rt></ruby>べる', '食[た]べる '],
+        ['<猫&>', '', '&lt;猫&amp;&gt;', '<猫&> '],
+        ['<猫&>', '<ね&こ>', '<ruby>&lt;猫&amp;&gt;<rt>&lt;ね&amp;こ&gt;</rt></ruby>', '<猫&>[<ね&こ>]'],
+    ]) {
+        const entry = { expression, reading, glossaries: [] };
+        context.window.lookupEntries = [entry];
+        await context.mineEntry(expression, reading, [], [], [], expression, 0, '', 'word');
+        const payload = mineEntryMessages.at(-1).payload;
+        assert.equal(payload.furigana, ruby);
+        assert.equal(payload.furiganaPlain, plain);
+        await context.showNotesAtIndex(0, 'word');
+        for (const values of [context.duplicateValuesForEntry(entry, 0), showNotesMessages.at(-1).values]) {
+            assert.equal(values['{furigana}'], ruby);
+            assert.equal(values['{furigana-plain}'], plain);
+        }
+    }
+});
+
+test('only the chosen format can request default audio for an unselected dictionary', async () => {
+    const requested = [];
+    const { context, mineEntryMessages } = popupContext({
+        fetchImpl: async url => {
+            requested.push(url);
+            return { json: async () => ({ type: 'audioSourceList', audioSources: [{ url: 'cat.mp3' }] }) };
+        },
+    });
+    context.window.lookupEntries = [{ expression: '猫', reading: 'ねこ', glossaries: [] }];
+    context.window.audioSources = [{ name: 'Local', url: 'local://audio' }];
+    context.window.ankiFormats = [{ id: 'text' }, { id: 'glossary', glossaryFallbackNeedsAudio: true }];
+    await context.mineEntry('猫', 'ねこ', [], [], [], '猫', 0, '', 'text');
+    assert.equal(requested.length, 0);
+    await context.mineEntry('猫', 'ねこ', [], [], [], '猫', 0, 'selected text', 'glossary');
+    assert.equal(requested.length, 1);
+    assert.equal(mineEntryMessages.at(-1).payload.audio, 'cat.mp3');
+});
+
+test('a real selection skips fallback term details and audio resolution', async () => {
+    const requested = [];
+    const { context, mineEntryMessages } = popupContext({
+        fetchImpl: async (url) => {
+            requested.push(url);
+            return { json: async () => ({ type: 'audioSourceList', audioSources: [{ url: 'cat.mp3' }] }) };
+        },
+    });
+    const entry = {
+        expression: '猫', reading: 'ねこ', glossaries: [], frequencies: [], rules: [],
+        pitches: [{ dictionary: 'IPA', pitches: [], transcriptions: ['/neko/'] }],
+    };
+    context.window.lookupEntries = [entry];
+    context.window.selectionPreview = 'TermDetails';
+    const preview = JSON.parse(context.duplicateValuesForEntry(entry, 0).selectionDetails);
+    assert.match(preview.phoneticTranscriptions, /neko/);
+    context.window.hoshiSelection = { selection: { text: 'chosen' } };
+    assert.equal(context.duplicateValuesForEntry(entry, 0).selectionDetails, undefined);
+
+    context.window.selectionPreview = 'None';
+    context.window.audioSources = [{ name: 'Local', url: 'local://audio' }];
+    context.window.ankiFormats = [
+        { id: 'word', selectionFallbackNeedsAudio: true },
+        { id: 'glossary', glossaryFallbackNeedsAudio: true },
+        { id: 'always', needsAudio: true },
+    ];
+    vm.runInContext("selectedDictionaries[0] = { name: 'Included' };", context);
+    await context.mineEntry('猫', 'ねこ', [], [], [], '猫', 0, '', 'glossary');
+    assert.equal(requested.length, 0);
+    vm.runInContext("delete selectedDictionaries[0];", context);
+    await context.mineEntry('猫', 'ねこ', [], [], [], '猫', 0, 'chosen', 'word');
+    assert.equal(requested.length, 0);
+    assert.equal(mineEntryMessages.at(-1).payload.popupSelectionText, 'chosen');
+    await context.mineEntry('猫', 'ねこ', [], [], [], '猫', 0, '', 'word');
+    assert.equal(requested.length, 1);
+    assert.equal(mineEntryMessages.at(-1).payload.audio, 'cat.mp3');
+});
+
 test('mineEntry posts phonetic transcriptions for Anki handlebar rendering', async () => {
     const { context, mineEntryMessages } = popupContext();
     context.window.lookupEntries = [{ glossaries: [] }];
@@ -2094,7 +2193,7 @@ for (const primary of ['local://audio', 'hoshi-builtin-audio-source://jpod101/']
                 { name: 'Jisho', url: 'hoshi-builtin-audio-source://jisho/' },
             ];
             context.window.lookupEntries = [{ expression: '猫', reading: 'ねこ', glossaries: [] }];
-            context.window.needsAudio = true;
+            context.window.ankiFormats = [{ id: 'format-a', needsAudio: true }];
             const pending = action === 'play' ? context.playEntryAudio(0)
                 : context.mineEntry('猫', 'ねこ', [], [], [], '猫', 0, '', 'format-a');
             await flushAsyncWork();
@@ -2217,7 +2316,7 @@ for (const action of ['play', 'mine']) {
         });
         context.window.lookupEntries = [{ expression: '猫', reading: 'ねこ', glossaries: [] }];
         context.window.audioSources = [{ name: 'Slow', url: 'slow://' }, { name: 'Fast', url: 'fast://' }];
-        context.window.needsAudio = true;
+        context.window.ankiFormats = [{ id: 'format-a', needsAudio: true }];
         const pending = action === 'play' ? context.playEntryAudio(0)
             : context.mineEntry('猫', 'ねこ', [], [], [], '猫', 0, '', 'format-a');
         const menuTask = context.showAudioCandidateMenu(0, new FakeElement());
@@ -2239,7 +2338,7 @@ test('default mining completion does not cancel concurrent requested playback', 
     });
     context.window.lookupEntries = [{ expression: '猫', reading: 'ねこ', glossaries: [] }];
     context.window.audioSources = [{ name: 'Remote', url: 'remote://' }];
-    context.window.needsAudio = true;
+    context.window.ankiFormats = [{ id: 'format-a', needsAudio: true }];
     const mining = context.mineEntry('猫', 'ねこ', [], [], [], '猫', 0, '', 'format-a');
     const playback = context.playEntryAudio(0);
     finish();

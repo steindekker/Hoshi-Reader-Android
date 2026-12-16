@@ -7,22 +7,6 @@ import org.junit.Test
 
 class ReaderAppearanceSasayakiTest {
     @Test
-    fun appearanceFontOptionsIncludePublisherFontBeforeUserFonts() {
-        assertEquals(
-            listOf(
-                ReaderFontManager.publisherFont,
-                ReaderFontManager.defaultMinchoFont,
-                ReaderFontManager.defaultGothicFont,
-                "KleeOne-SemiBold",
-            ),
-            readerAppearanceFontOptions(
-                importedFontNames = listOf("KleeOne-SemiBold"),
-                selectedFont = ReaderFontManager.publisherFont,
-            ),
-        )
-    }
-
-    @Test
     fun appearanceKeepsStatisticsDisplayPreferencesAvailable() {
         assertEquals(
             listOf(
@@ -81,19 +65,5 @@ class ReaderAppearanceSasayakiTest {
         assertEquals(40, readerAppearanceBottomSafeAreaFromSlider(39.2f))
         assertEquals(40, readerAppearanceBottomSafeAreaFromSlider(40.8f))
         assertEquals(72, readerAppearanceBottomSafeAreaFromSlider(100f))
-    }
-
-    @Test
-    fun pageSwipeThresholdIsVisibleOnlyForPagedReaderModes() {
-        assertTrue(readerAppearanceShowsPageSwipeThreshold(ReaderViewMode.Paginated))
-        assertTrue(!readerAppearanceShowsPageSwipeThreshold(ReaderViewMode.Continuous))
-    }
-
-    @Test
-    fun pageSwipeThresholdSliderUsesEighteenPixelSteps() {
-        assertEquals(19, readerAppearancePageSwipeThresholdSliderSteps())
-        assertEquals(0, readerAppearancePageSwipeThresholdFromSlider(0f))
-        assertEquals(72, readerAppearancePageSwipeThresholdFromSlider(70f))
-        assertEquals(360, readerAppearancePageSwipeThresholdFromSlider(500f))
     }
 }

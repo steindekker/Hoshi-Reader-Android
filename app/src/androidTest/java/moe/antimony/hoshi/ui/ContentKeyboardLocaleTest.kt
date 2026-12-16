@@ -7,16 +7,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.InterceptPlatformTextInput
 import androidx.compose.ui.platform.PlatformTextInputInterceptor
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.test.SemanticsMatcher
-import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasSetTextAction
-import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
@@ -36,6 +33,7 @@ import moe.antimony.hoshi.features.reader.ReaderChapterPosition
 import moe.antimony.hoshi.features.reader.ReaderGoToSheet
 import moe.antimony.hoshi.features.reader.ReaderGoToTab
 import moe.antimony.hoshi.features.reader.readerProgressDisplay
+import moe.antimony.hoshi.features.settings.SettingsLoadState
 import moe.antimony.hoshi.features.tts.TtsPreferences
 import moe.antimony.hoshi.features.tts.TtsSettings
 import moe.antimony.hoshi.features.tts.TtsWord
@@ -68,7 +66,7 @@ class ContentKeyboardLocaleTest {
         setContent {
             BookshelfFixture(BookshelfUiState(hasLoadedBooks = true), profileState = profileState)
         }
-        compose.onNodeWithText(text(R.string.bookshelf_home_search)).performClick()
+        compose.onNodeWithContentDescription(text(R.string.bookshelf_home_search)).performClick()
         assertEditor("zh-CN", EditorInfo.IME_ACTION_SEARCH)
 
         compose.runOnIdle { profileState = profileState.copy(globalActiveProfileId = "en") }
@@ -102,9 +100,7 @@ class ContentKeyboardLocaleTest {
                 onDismiss = {},
             )
         }
-        compose.onNode(
-            hasText(text(R.string.reader_search)) and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab),
-        ).performClick().assertIsSelected()
+        compose.onNodeWithContentDescription(text(R.string.reader_search_in_book)).performClick()
         assertEditor("ko-KR", EditorInfo.IME_ACTION_SEARCH)
     }
 
@@ -118,6 +114,13 @@ class ContentKeyboardLocaleTest {
         }
         compose.onNodeWithText(text(R.string.bookshelf_series_search_or_create)).performClick()
         assertEditor("zh-CN")
+        val clear = compose.onNodeWithContentDescription(text(R.string.action_clear))
+        clear.assertDoesNotExist()
+        compose.onNode(hasSetTextAction()).performTextInput("系列")
+        compose.onNodeWithText(text(R.string.bookshelf_series_auto_recognize)).assertDoesNotExist()
+        clear.performClick()
+        clear.assertDoesNotExist()
+        compose.onNodeWithText(text(R.string.bookshelf_series_auto_recognize)).assertExists()
     }
 
     @Test
@@ -142,7 +145,7 @@ class ContentKeyboardLocaleTest {
         setContent {
             TtsWordEditorDialog(
                 initial = TtsWord("sample", "책", "책들"), bookId = null, sentence = null,
-                preferences = TtsPreferences(settings = TtsSettings(languageId = "ko")),
+                preferencesState = SettingsLoadState.Loaded(TtsPreferences(settings = TtsSettings(languageId = "ko"))),
                 busy = false, previewError = null, onPreview = {}, onSave = { null }, onDelete = { null }, onDismiss = {},
             )
         }

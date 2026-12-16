@@ -322,7 +322,7 @@ private fun ScreenshotWidthRow(
         supportingContent = { Text(screenshotWidthLabel(width)) },
         trailingContent = {
             TextButton(onClick = { expanded = true }) {
-                Text(stringResource(R.string.action_choose))
+                Text(stringResource(R.string.live_settings_choose))
             }
             DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
                 LiveDefaults.ScreenshotWidthOptions.forEach { option ->

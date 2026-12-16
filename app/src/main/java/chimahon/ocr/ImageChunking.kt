@@ -1,6 +1,7 @@
 package chimahon.ocr
 
 import android.graphics.Bitmap
+import androidx.core.graphics.scale
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
@@ -128,7 +129,7 @@ fun resizeToMaxPixels(bitmap: Bitmap, maxTotalPixels: Int): Bitmap {
     val newW = sqrt(maxTotalPixels * aspectRatio).toInt().coerceAtLeast(1)
     val newH = (newW / aspectRatio).toInt().coerceAtLeast(1)
 
-    return Bitmap.createScaledBitmap(bitmap, newW, newH, true)
+    return bitmap.scale(newW, newH)
 }
 
 fun chunkImage(

@@ -1,10 +1,11 @@
 package moe.antimony.hoshi.ui
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -21,94 +22,78 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuAnchorPosition
 import androidx.compose.material3.MenuDefaults
-import androidx.compose.material3.MotionScheme
 import androidx.compose.material3.SelectableDropdownMenuItem
 import androidx.compose.material3.SelectableMenuItemColors
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.PopupProperties
 import moe.antimony.hoshi.ui.theme.LocalHoshiEInkMode
 import moe.antimony.hoshi.ui.theme.hoshiContainerBorder
 import moe.antimony.hoshi.ui.theme.hoshiSurfaces
 
-private val LocalVibrantMenu = compositionLocalOf { false }
+private val LocalMenuExpanded = compositionLocalOf { true }
 
+// Leave the surrounding page visible, even in landscape. Short lists still wrap their content.
 @Composable
-private fun HoshiMenuTheme(content: @Composable () -> Unit) {
-    val motion = if (LocalHoshiEInkMode.current) HoshiInkMotion else MotionScheme.expressive()
-    MaterialTheme(motionScheme = motion, content = content)
-}
-
-@Composable
-internal fun HoshiMenuPopup(
-    expanded: Boolean,
-    onDismissRequest: () -> Unit,
-    modifier: Modifier = Modifier,
-    anchor: MenuAnchorPosition = MenuAnchorPosition.Below,
-    properties: PopupProperties = MenuDefaults.DefaultMenuProperties,
-    content: @Composable ColumnScope.() -> Unit,
-) {
-    HoshiMenuTheme {
-        DropdownMenuPopup(
-            expanded = expanded,
-            onDismissRequest = onDismissRequest,
-            modifier = modifier,
-            popupPositionProvider = MenuDefaults.rememberDropdownMenuPopupPositionProvider(anchor),
-            properties = properties,
-            content = content,
-        )
-    }
-}
+internal fun Modifier.hoshiPickerHeight(): Modifier =
+    heightIn(max = minOf(360.dp, LocalWindowInfo.current.containerDpSize.height * 0.6f))
 
 @Composable
 internal fun HoshiVerticalMenu(
     expanded: Boolean,
     onDismissRequest: () -> Unit,
     modifier: Modifier = Modifier,
-    vibrant: Boolean = false,
+    anchor: MenuAnchorPosition = MenuAnchorPosition.Below,
+    header: (@Composable () -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    HoshiMenuPopup(expanded, onDismissRequest, modifier) {
-        HoshiMenuGroup(vibrant = vibrant) {
-            Column(Modifier.verticalScroll(rememberScrollState()), content = content)
+    // Ink menus must leave composition before a changed selection can redraw the closing popup.
+    if (!expanded && LocalHoshiEInkMode.current) return
+    // Defer Material's popup and transition until first open, then let it animate dismissal.
+    val hasOpened = remember { mutableStateOf(false) }
+    if (expanded) {
+        SideEffect { hasOpened.value = true }
+    } else if (!hasOpened.value) return
+
+    DropdownMenuPopup(
+        expanded = expanded,
+        onDismissRequest = onDismissRequest,
+        modifier = modifier.hoshiPickerHeight(),
+        popupPositionProvider = MenuDefaults.rememberDropdownMenuPopupPositionProvider(anchor),
+        properties = MenuDefaults.DefaultMenuProperties,
+    ) {
+        CompositionLocalProvider(LocalMenuExpanded provides expanded) {
+            HoshiMenuGroup(header = header, content = content)
         }
     }
 }
 
 @Composable
 internal fun HoshiMenuGroup(
-    index: Int = 0,
-    count: Int = 1,
-    vibrant: Boolean = false,
-    containerColor: Color = Color.Unspecified,
-    border: BorderStroke? = hoshiContainerBorder(),
+    header: (@Composable () -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val ink = LocalHoshiEInkMode.current
-    val useVibrant = vibrant && !ink
-    val background = when {
-        ink -> MaterialTheme.colorScheme.surface
-        containerColor != Color.Unspecified -> containerColor
-        useVibrant -> MenuDefaults.groupVibrantContainerColor
-        else -> MenuDefaults.groupStandardContainerColor
-    }
-    HoshiMenuTheme {
-        CompositionLocalProvider(LocalVibrantMenu provides useVibrant) {
-            DropdownMenuGroup(
-                shapes = MenuDefaults.groupShape(index, count),
-                containerColor = background,
-                shadowElevation = if (ink) 0.dp else MenuDefaults.ShadowElevation,
-                tonalElevation = if (ink) 0.dp else MenuDefaults.TonalElevation,
-                border = border,
-                content = content,
-            )
-        }
+    DropdownMenuGroup(
+        shapes = MenuDefaults.groupShape(index = 0, count = 1),
+        containerColor = if (ink) MaterialTheme.colorScheme.surface else MenuDefaults.groupStandardContainerColor,
+        shadowElevation = if (ink) 0.dp else MenuDefaults.ShadowElevation,
+        tonalElevation = if (ink) 0.dp else MenuDefaults.TonalElevation,
+        border = hoshiContainerBorder(),
+    ) {
+        header?.invoke()
+        // Keep the rounded surface outside the scroll viewport. Separate sections with dividers.
+        Column(Modifier.verticalScroll(rememberScrollState()), content = content)
     }
 }
 
@@ -129,12 +114,11 @@ internal fun HoshiMenuAction(
     onClick: () -> Unit,
 ) {
     val foreground = if (LocalHoshiEInkMode.current) MaterialTheme.colorScheme.onSurface else contentColor
-    val colors = if (LocalVibrantMenu.current) MenuDefaults.itemVibrantColors() else MenuDefaults.itemColors()
     DropdownMenuItem(
         text = text,
         onClick = onClick,
         shape = MenuDefaults.itemShape(index, count).shape,
-        colors = colors.copy(textColor = foreground, leadingIconColor = foreground, trailingIconColor = foreground),
+        colors = MenuDefaults.itemColors().copy(textColor = foreground, leadingIconColor = foreground, trailingIconColor = foreground),
         leadingIcon = leadingIcon,
         trailingContent = trailingContent,
         enabled = enabled,
@@ -143,20 +127,17 @@ internal fun HoshiMenuAction(
 
 @Composable
 private fun menuChoiceColors(): SelectableMenuItemColors {
+    if (!LocalHoshiEInkMode.current) return MenuDefaults.selectableItemColors()
     val scheme = MaterialTheme.colorScheme
-    return when {
-        LocalHoshiEInkMode.current -> MenuDefaults.selectableItemColors(
-            textColor = scheme.onSurface,
-            leadingIconColor = scheme.onSurface,
-            trailingContentColor = scheme.onSurface,
-            selectedContainerColor = scheme.onSurface,
-            selectedTextColor = scheme.surface,
-            selectedLeadingIconColor = scheme.surface,
-            selectedTrailingContentColor = scheme.surface,
-        )
-        LocalVibrantMenu.current -> MenuDefaults.selectableItemVibrantColors()
-        else -> MenuDefaults.selectableItemColors()
-    }
+    return MenuDefaults.selectableItemColors(
+        textColor = scheme.onSurface,
+        leadingIconColor = scheme.onSurface,
+        trailingContentColor = scheme.onSurface,
+        selectedContainerColor = scheme.onSurface,
+        selectedTextColor = scheme.surface,
+        selectedLeadingIconColor = scheme.surface,
+        selectedTrailingContentColor = scheme.surface,
+    )
 }
 
 @Composable
@@ -167,20 +148,35 @@ internal fun HoshiMenuChoice(
     count: Int,
     leadingIcon: (@Composable () -> Unit)? = null,
     supportingText: (@Composable () -> Unit)? = null,
-    trailingContent: (@Composable () -> Unit)? = null,
+    unselectedTrailingIcon: (@Composable () -> Unit)? = null,
     onClick: () -> Unit,
 ) {
-    SelectableDropdownMenuItem(
-        text = { Text(label) },
-        selected = selected,
-        onClick = onClick,
-        shapes = MenuDefaults.itemShape(index, count),
-        colors = menuChoiceColors(),
-        leadingIcon = leadingIcon,
-        selectedLeadingIcon = { Icon(Icons.Rounded.Check, null) },
-        supportingText = supportingText,
-        trailingContent = trailingContent,
-    )
+    // The callback can change the setting in the same frame that starts Material's exit.
+    // Keep the last open frame's highlight and check together until the popup disappears.
+    val expanded = LocalMenuExpanded.current
+    val lastOpenSelection = remember { mutableStateOf(selected) }
+    if (expanded) SideEffect { lastOpenSelection.value = selected }
+    val displayedSelected = if (expanded) selected else lastOpenSelection.value
+
+    // Material animates the container separately from the ink. Start both in their final state.
+    key(LocalHoshiEInkMode.current && displayedSelected) {
+        SelectableDropdownMenuItem(
+            text = { Text(label) },
+            selected = displayedSelected,
+            onClick = onClick,
+            shapes = MenuDefaults.itemShape(index, count),
+            colors = menuChoiceColors(),
+            leadingIcon = leadingIcon,
+            supportingText = supportingText,
+            trailingContent = {
+                // Reserve the same space while the selection changes and the popup exits.
+                Box(Modifier.size(MenuDefaults.TrailingIconSize)) {
+                    if (displayedSelected) Icon(Icons.Rounded.Check, null)
+                    else unselectedTrailingIcon?.invoke()
+                }
+            },
+        )
+    }
 }
 
 @Composable
@@ -188,10 +184,16 @@ internal fun <T> HoshiMenuChoices(
     options: List<T>,
     selected: (T) -> Boolean,
     label: @Composable (T) -> String,
+    leadingIcon: (@Composable (T) -> Unit)? = null,
+    supportingText: (@Composable (T) -> String)? = null,
     onSelect: (T) -> Unit,
 ) {
     options.forEachIndexed { index, option ->
-        HoshiMenuChoice(label(option), selected(option), index, options.size) { onSelect(option) }
+        HoshiMenuChoice(
+            label(option), selected(option), index, options.size,
+            leadingIcon = leadingIcon?.let { icon -> { icon(option) } },
+            supportingText = supportingText?.let { description -> { Text(description(option)) } },
+        ) { onSelect(option) }
     }
 }
 
@@ -207,23 +209,24 @@ internal fun HoshiSubmenu(
 ) {
     Box {
         val leading: @Composable () -> Unit = { Icon(icon, null) }
-        CheckableDropdownMenuItem(
-            checked = expanded,
-            onCheckedChange = onExpandedChange,
-            text = { Text(label) },
-            leadingIcon = leading,
-            checkedLeadingIcon = leading,
-            trailingContent = { Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null) },
-            shapes = MenuDefaults.itemShape(index, count),
-            colors = menuChoiceColors(),
-        )
-        HoshiMenuPopup(
+        key(LocalHoshiEInkMode.current && expanded) {
+            CheckableDropdownMenuItem(
+                checked = expanded,
+                onCheckedChange = onExpandedChange,
+                text = { Text(label) },
+                leadingIcon = leading,
+                checkedLeadingIcon = leading,
+                trailingContent = { Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null) },
+                shapes = MenuDefaults.itemShape(index, count),
+                colors = menuChoiceColors(),
+            )
+        }
+        HoshiVerticalMenu(
             expanded = expanded,
             onDismissRequest = { onExpandedChange(false) },
             anchor = MenuAnchorPosition.End,
             modifier = Modifier.padding(8.dp).widthIn(min = 160.dp),
-        ) {
-            HoshiMenuGroup {
+            header = {
                 HoshiMenuAction(
                     text = { Text(label) },
                     leadingIcon = leading,
@@ -231,8 +234,8 @@ internal fun HoshiSubmenu(
                     onClick = { onExpandedChange(false) },
                 )
                 HoshiMenuDivider()
-                Column(Modifier.verticalScroll(rememberScrollState()), content = content)
-            }
-        }
+            },
+            content = content,
+        )
     }
 }

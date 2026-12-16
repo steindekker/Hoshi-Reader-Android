@@ -60,12 +60,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.size.Size
 import moe.antimony.hoshi.R
+import moe.antimony.hoshi.navigation.MainShellLayoutSpec
 import moe.antimony.hoshi.content.ContentLanguageProfile
+import moe.antimony.hoshi.ui.HoshiEditDialog
+import moe.antimony.hoshi.ui.HoshiDestructiveDialog
+import moe.antimony.hoshi.ui.ReorderGestures
 import moe.antimony.hoshi.ui.theme.LocalHoshiEInkMode
 import moe.antimony.hoshi.epub.BookEntry
 import moe.antimony.hoshi.epub.BookShelf
 import moe.antimony.hoshi.features.sync.syncKey
-import moe.antimony.hoshi.ui.HoshiAlertDialog
 import moe.antimony.hoshi.ui.ReorderHoldMenuPhase
 import moe.antimony.hoshi.ui.hoshiContentKeyboardOptions
 import moe.antimony.hoshi.ui.hoshiOutlinedTextFieldColors
@@ -101,7 +104,6 @@ internal fun LazyGridScope.seriesShelfSection(
         BookshelfSectionHeader(
             title = stringResource(R.string.bookshelf_section_series),
             count = groups.size,
-            layoutSpec = layoutSpec,
             showChevron = onToggle != null,
             isExpanded = expanded,
             modifier = if (onToggle == null) Modifier else Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onToggle),
@@ -124,10 +126,15 @@ internal fun LazyGridScope.seriesShelfSection(
                     ShelfFocusMenu(
                         phase = ReorderHoldMenuPhase.Released,
                         onDismiss = { menuOpen = false },
-                        onRename = { onRename(group) },
-                        onDelete = { onRemove(group) },
-                        renameLabel = R.string.bookshelf_rename_series,
-                        deleteLabel = R.string.bookshelf_remove_series,
+                        menuItems = { dismiss ->
+                            ShelfMenuItems(
+                                onDismiss = dismiss,
+                                onRename = { onRename(group) },
+                                onDelete = { onRemove(group) },
+                                renameLabel = R.string.bookshelf_rename_series,
+                                deleteLabel = R.string.bookshelf_remove_series,
+                            )
+                        },
                     ) { card(Modifier.fillMaxSize()) }
                 }
             } else {
@@ -199,25 +206,24 @@ internal fun BookshelfHomeShelfCard(
     enabled: Boolean,
     lifted: Boolean,
     canReorder: Boolean,
-    longPress: Modifier,
+    gestures: ReorderGestures,
     menu: BookshelfHomeShelfMenu?,
     onOpen: () -> Unit,
     onShowMenu: (() -> Unit)?,
     onDismissMenu: () -> Unit,
-    onRename: () -> Unit,
-    onDelete: () -> Unit,
+    menuItems: @Composable (dismiss: () -> Unit) -> Unit,
     cover: @Composable (Modifier) -> Unit,
 ) {
     val bodyEnabled = enabled && !lifted
     val body = Modifier.fillMaxSize().then(
         if (canReorder) {
-            Modifier.clickable(enabled = bodyEnabled, role = Role.Button, onClick = onOpen).then(longPress)
+            Modifier.clickable(enabled = bodyEnabled, role = Role.Button, onClick = onOpen).then(gestures.longPress)
         } else {
             Modifier.combinedClickable(enabled = bodyEnabled, role = Role.Button, onClick = onOpen, onLongClick = onShowMenu)
         },
     )
     if (menu != null) {
-        ShelfFocusMenu(menu.phase, onDismissMenu, onRename, onDelete) {
+        ShelfFocusMenu(menu.phase, onDismissMenu, menuItems) {
             ShelfCardContent(shelf.name, bookCount, Modifier.fillMaxSize(), coverHeight, cover = cover)
         }
     } else {
@@ -383,8 +389,10 @@ internal fun BookshelfNameDialog(
         val save = { if (canSave) onSave(name) }
         val focusRequester = remember { FocusRequester() }
 
-        HoshiAlertDialog(
-            onDismissRequest = onDismiss,
+        HoshiEditDialog(
+            onDismiss = onDismiss,
+            onSave = save,
+            canSave = canSave,
             title = {
                 Text(stringResource(titleRes))
             },
@@ -408,12 +416,6 @@ internal fun BookshelfNameDialog(
                 )
                 LaunchedEffect(focusRequester) { focusRequester.requestFocus() }
             },
-            confirmButton = {
-                TextButton(onClick = save, enabled = canSave) { Text(stringResource(R.string.action_save)) }
-            },
-            dismissButton = {
-                TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) }
-            },
         )
     }
 }
@@ -426,17 +428,11 @@ internal fun BookshelfGroupRemovalDialog(
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    HoshiAlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(title) },
-        text = { Text(message) },
-        confirmButton = {
-            TextButton(onClick = onConfirm) {
-                Text(stringResource(confirmLabel), color = MaterialTheme.colorScheme.error)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) }
-        },
+    HoshiDestructiveDialog(
+        title = title,
+        message = message,
+        label = stringResource(confirmLabel),
+        onDismiss = onDismiss,
+        onConfirm = onConfirm,
     )
 }

@@ -7,17 +7,16 @@ import kotlinx.coroutines.withContext
 import moe.antimony.hoshi.epub.BookEntry
 import moe.antimony.hoshi.epub.Bookmark
 import moe.antimony.hoshi.epub.BookInfo
-import moe.antimony.hoshi.epub.BookMetadata
 import moe.antimony.hoshi.epub.EpubBook
-import moe.antimony.hoshi.epub.EpubBookParser
 import moe.antimony.hoshi.epub.ReadingSessions
 import moe.antimony.hoshi.epub.ReaderRouteBookRepository
 import moe.antimony.hoshi.epub.requireCurrentEpub
+import moe.antimony.hoshi.epub.resolveBookCover
 import java.io.File
 
 internal class ReaderRouteStateHolder(
     private val repository: ReaderRouteBookRepository,
-    private val parser: ReaderRouteEpubParser = DefaultReaderRouteEpubParser(),
+    private val parser: ReaderRouteEpubParser,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
     suspend fun load(
@@ -31,7 +30,7 @@ internal class ReaderRouteStateHolder(
             val entry = prepareEpub(stored)
             check(!entry.metadata.epubRemoved) { "The EPUB was removed." }
             val cachedBookInfo = repository.loadReaderBookInfo(entry.root)
-            val parsedBook = parser.parse(entry.root, cachedBookInfo)
+            val parsedBook = parser.parse(entry, cachedBookInfo)
             val displayEntry = repository.updateOpenedMetadata(entry, parsedBook)
             val displayBook = parsedBook.copy(title = displayEntry.displayTitle)
             if (cachedBookInfo != displayBook.bookInfo) {
@@ -39,9 +38,12 @@ internal class ReaderRouteStateHolder(
             }
             beforeBookmarkLoad(displayEntry)
             val bookmark = repository.loadBookmark(entry.root)
-            val refreshed = repository.loadBookEntry(bookId) ?: error("Book not found.")
+            val refreshed = repository.loadBookEntry(entry.metadata.id) ?: error("Book not found.")
+            check(entry.root == refreshed.root || entry.root.canonicalFile == refreshed.root.canonicalFile) {
+                "Book moved while processing its EPUB"
+            }
             entry.requireCurrentEpub(refreshed.metadata)
-            val bookCoverFile = resolveMetadataCoverFile(entry.root, refreshed.metadata.cover)
+            val bookCoverFile = resolveBookCover(refreshed.root, refreshed.metadata.cover)
             ReaderRouteLoadState.Ready(
                 entry = refreshed,
                 bookRoot = entry.root,
@@ -60,7 +62,6 @@ internal class ReaderRouteStateHolder(
         chapterIndex: Int,
         progress: Double,
         statistics: ReadingSessions? = null,
-        onBookmarkSaved: () -> Unit,
     ) {
         withContext(ioDispatcher) {
             val old = repository.loadBookmark(state.bookRoot)
@@ -76,26 +77,18 @@ internal class ReaderRouteStateHolder(
                 repository.saveTrackedSessions(state.bookRoot, statistics)
             }
         }
-        onBookmarkSaved()
     }
 }
 
-internal interface ReaderRouteEpubParser {
-    fun parse(root: File, cachedBookInfo: BookInfo? = null): EpubBook
-}
-
-internal class DefaultReaderRouteEpubParser(
-    private val parser: EpubBookParser = EpubBookParser(),
-) : ReaderRouteEpubParser {
-    override fun parse(root: File, cachedBookInfo: BookInfo?): EpubBook =
-        parser.parse(root, cachedBookInfo = cachedBookInfo)
+internal fun interface ReaderRouteEpubParser {
+    fun parse(entry: BookEntry, cachedBookInfo: BookInfo?): EpubBook
 }
 
 internal sealed interface ReaderRouteLoadState {
     data object Loading : ReaderRouteLoadState
 
     data class Ready(
-        val entry: moe.antimony.hoshi.epub.BookEntry,
+        val entry: BookEntry,
         val bookRoot: File,
         val book: EpubBook,
         val bookCoverFile: File?,
@@ -103,20 +96,4 @@ internal sealed interface ReaderRouteLoadState {
     ) : ReaderRouteLoadState
 
     data class Error(val cause: Throwable) : ReaderRouteLoadState
-}
-
-internal fun ReaderRouteLoadState.publishProfileActivation(
-    activateForBook: (BookMetadata) -> Unit,
-    clearLoadedProfile: () -> Unit,
-) {
-    when (this) {
-        is ReaderRouteLoadState.Ready -> activateForBook(entry.metadata)
-        is ReaderRouteLoadState.Error -> clearLoadedProfile()
-        ReaderRouteLoadState.Loading -> Unit
-    }
-}
-
-internal fun resolveMetadataCoverFile(bookRoot: File, metadataCoverPath: String?): File? {
-    val fileName = metadataCoverPath?.takeIf { it.isNotBlank() }?.let { File(it).name } ?: return null
-    return bookRoot.resolve(fileName).takeIf { it.isFile }
 }

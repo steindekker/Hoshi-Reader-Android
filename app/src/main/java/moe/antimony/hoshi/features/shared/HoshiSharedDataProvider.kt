@@ -9,6 +9,7 @@ import android.database.MatrixCursor
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
+import androidx.core.net.toUri
 import hoshi.card.jrp.SentenceModelPart
 import hoshi.card.shared.HoshiSharedData
 import java.io.FileNotFoundException
@@ -97,7 +98,7 @@ class HoshiSharedDataProvider : ContentProvider() {
                 ParcelFileDescriptor.open(asset.file, ParcelFileDescriptor.MODE_READ_ONLY)
             is ResolvedSharedAsset.ExternalUri -> {
                 val ctx = context ?: throw FileNotFoundException("Provider has no context")
-                ctx.contentResolver.openFileDescriptor(Uri.parse(asset.uri), "r")
+                ctx.contentResolver.openFileDescriptor(asset.uri.toUri(), "r")
                     ?: throw FileNotFoundException("External audio descriptor unavailable: $uri")
             }
         }
@@ -115,7 +116,7 @@ class HoshiSharedDataProvider : ContentProvider() {
             )
             is ResolvedSharedAsset.ExternalUri -> {
                 val ctx = context ?: throw FileNotFoundException("Provider has no context")
-                ctx.contentResolver.openAssetFileDescriptor(Uri.parse(asset.uri), "r")
+                ctx.contentResolver.openAssetFileDescriptor(asset.uri.toUri(), "r")
                     ?: throw FileNotFoundException("External audio asset descriptor unavailable: $uri")
             }
         }

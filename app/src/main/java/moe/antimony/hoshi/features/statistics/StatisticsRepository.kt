@@ -4,15 +4,28 @@ import java.time.LocalDate
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.withContext
 import moe.antimony.hoshi.di.IoDispatcher
 import moe.antimony.hoshi.epub.BookStatisticsStore
 import moe.antimony.hoshi.epub.ReadingSession
 import moe.antimony.hoshi.epub.ReadingSessions
 import moe.antimony.hoshi.epub.StatisticsArchiveSummary
+import moe.antimony.hoshi.features.sync.SyncStorage
+
+internal class StatisticsChanges(
+    private val statistics: StateFlow<Int>,
+    private val books: StateFlow<Int>,
+) {
+    data class Revision(val statistics: Int, val books: Int)
+
+    val current get() = Revision(statistics.value, books.value)
+    val revisions = combine(statistics, books, ::Revision)
+}
 
 internal interface StatisticsRepository {
+    val changes: StatisticsChanges
     suspend fun loadSnapshot(): StatisticsSnapshot
     suspend fun loadBookStatistics(folder: String): StatisticsBookRecords?
     suspend fun editSession(folder: String, id: String, characters: Int?, readingTime: Double?)
@@ -36,10 +49,20 @@ internal data class StatisticsSnapshot(
 )
 
 @Singleton
-internal class AndroidStatisticsRepository @Inject constructor(
+internal class AndroidStatisticsRepository(
     private val statisticsStore: BookStatisticsStore,
-    @param:IoDispatcher private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val ioDispatcher: CoroutineDispatcher,
+    bookChanges: StateFlow<Int>,
+    private val onSessionsDeleted: (String) -> Unit = {},
 ) : StatisticsRepository {
+    @Inject constructor(
+        statisticsStore: BookStatisticsStore,
+        @IoDispatcher ioDispatcher: CoroutineDispatcher,
+        syncStorage: SyncStorage,
+    ) : this(statisticsStore, ioDispatcher, syncStorage.booksChanged, syncStorage::notifySessionsDeleted)
+
+    override val changes = StatisticsChanges(statisticsStore.changes, bookChanges)
+
     override suspend fun loadSnapshot(): StatisticsSnapshot = withContext(ioDispatcher) {
         val stored = statisticsStore.loadSnapshot()
         val contributionsByDate = linkedMapOf<LocalDate, MutableList<StatisticsBookContribution>>()
@@ -80,7 +103,16 @@ internal class AndroidStatisticsRepository @Inject constructor(
     override suspend fun editSession(folder: String, id: String, characters: Int?, readingTime: Double?) =
         statisticsStore.edit(id, folder, characters, readingTime)
 
-    override suspend fun deleteSessions(folder: String, ids: Collection<String>) = statisticsStore.delete(ids, folder)
+    override suspend fun deleteSessions(folder: String, ids: Collection<String>) {
+        try {
+            statisticsStore.delete(ids, folder)
+        } finally {
+            // The last live session can be the only reason the shelf offers Mark unread.
+            // The write can also succeed before sync bookkeeping reports an error.
+            onSessionsDeleted(folder)
+        }
+    }
+
     override suspend fun loadArchiveSummary(): StatisticsArchiveSummary = statisticsStore.loadArchiveSummary()
     override suspend fun clearArchive() = statisticsStore.clearArchive()
 }

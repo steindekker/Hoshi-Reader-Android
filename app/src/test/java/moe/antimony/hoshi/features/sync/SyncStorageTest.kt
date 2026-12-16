@@ -48,6 +48,23 @@ class SyncStorageTest {
         shelves = mapOf("Shelf" to Timestamped(100, true)),
     ).let { if (deleted) it.delete() else it }
 
+    @Test fun syncCannotReplaceOrDeleteABookWhoseMetadataCannotBeRead() = runBlocking {
+        val root = local()
+        val file = root.resolve("metadata.json")
+        val original = """{"id":"ABC","lastAccess":false}"""
+        file.writeText(original)
+        val healthy = local("other")
+        storage.prepareLibrary()
+        assertNotNull(storage.state.books[healthy.name])
+        assertNull(storage.state.books[root.name])
+        for (deleted in listOf(false, true)) {
+            assertTrue(runCatching { storage.applyBook(root.name, remote(deleted = deleted)) }.isFailure)
+            assertEquals(original, file.readText())
+            assertEquals("epub", root.resolve("book-a.epub").readText())
+            assertNull(storage.state.books[root.name])
+        }
+    }
+
     @Test fun completionSurvivesStaleReaderMetadataAndArchivingWithoutSessions() = runBlocking {
         val root = local()
         val stale = repository.loadMetadata(root)!!
@@ -248,6 +265,26 @@ class SyncStorageTest {
         assertEquals(remote(), storage.loadBook("book-a"))
     }
 
+    @Test fun localImportStillSchedulesSyncAndInvalidatesStatisticsWithoutRediscovery() = runBlocking {
+        val root = local()
+        val metadata = repository.loadMetadata(root)!!
+        val library = storage.bookshelfChanged.value
+        val stats = storage.booksChanged.value
+        var requests = 0
+        storage.onChange = { requests++ }
+        storage.handleBookImport(metadata, root, publishToBookshelf = false)
+        assertEquals(library, storage.bookshelfChanged.value)
+        assertTrue(storage.booksChanged.value > stats)
+        assertEquals(1, requests)
+        storage.reload()
+        val record = storage.state.books.getValue(root.name)
+        assertTrue(record.pending)
+        assertTrue(SyncFileType.epub in record.sources)
+        storage.handleBookImport(metadata, root)
+        assertTrue(storage.bookshelfChanged.value > library)
+        assertEquals(2, requests)
+    }
+
     @Test fun deleteLocalPreservesRemoteReferenceAndReadingState() = runBlocking {
         val root = local()
         storage.prepareLibrary()
@@ -347,7 +384,7 @@ class SyncStorageTest {
         val root = local()
         val epub = root.resolve("book-a.epub")
         writeMinimalEpubArchive(epub)
-        val parsed = parser.parse(epub)
+        val parsed = parser.parsePacked(epub)
         val extracted = parsed.rootDirectory!!
         repository.saveBookInfo(root, parsed.bookInfo)
         val metadata = repository.loadMetadata(root)!!.copy(completed = Timestamped(321, 0L))
@@ -381,7 +418,7 @@ class SyncStorageTest {
         // A leftover conventional filename from a restore cannot make this entry readable.
         writeMinimalEpubArchive(epub)
         assertNull(repository.epubFile(root))
-        assertTrue(runCatching { parser.parse(root) }.isFailure)
+        assertTrue(runCatching { parser.parse(BookEntry(root, archived)) }.isFailure)
     }
 
     @Test fun remoteRemovalKeepsBookInfoAndNewerImportBeatsOldTombstone() = runBlocking {
@@ -503,7 +540,7 @@ class SyncStorageTest {
         assertEquals(setOf(1), storage.state.books.getValue("book-a").cleanup)
         val reimported = repository.createBookDirectory("book-a")
         val newMetadata = BookMetadata("new-local-id", "Book", folder = "book-a", lastAccess = 0.0)
-        storage.handleBookImport(newMetadata, reimported)
+        storage.handleBookImport(newMetadata, reimported, publishToBookshelf = false)
         val restored = requireNotNull(repository.loadMetadata(reimported))
         assertEquals("new-local-id", restored.id)
         assertEquals("", repository.loadSeriesLibrary().assignments[restored.seriesMembershipKey])

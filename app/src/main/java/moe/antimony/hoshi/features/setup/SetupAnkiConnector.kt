@@ -21,7 +21,7 @@ import moe.antimony.hoshi.features.anki.AnkiNoteType
 import moe.antimony.hoshi.features.anki.AnkiNoteTypeSpec
 import moe.antimony.hoshi.features.anki.AnkiSettings
 import moe.antimony.hoshi.features.anki.AnkiSettingsRepository
-import moe.antimony.hoshi.features.anki.selectDeckAfterFetch
+import moe.antimony.hoshi.features.anki.deckIn
 
 internal enum class SetupAnkiResult { Connected, Unavailable, Failed }
 
@@ -60,7 +60,8 @@ internal class SetupAnkiConnector(
             val decks = backend.fetchDecks()
             if (decks.isEmpty()) return@withContext SetupAnkiResult.Failed
             var noteTypes = backend.fetchNoteTypes()
-            val deck = selectDeckAfterFetch(decks, settings.settings.first().withSeamlessFormatIfUnmapped())
+            val existing = settings.settings.first().withSeamlessFormatIfUnmapped()
+            val deck = existing.cardFormats.firstOrNull()?.deckIn(decks) ?: decks.first()
             val noteType = noteTypes.firstOrNull { it.name == AnkiFieldTemplates.HoshiNoteType }
                 ?: backend.createNoteType(spec(), deck)?.also { noteTypes = noteTypes + it }
                 ?: return@withContext SetupAnkiResult.Failed
@@ -99,14 +100,8 @@ internal fun AnkiSettings.withConnectedNoteType(
             fieldMappings = AnkiFieldTemplates.applyDefaultsIfUnmapped(noteType, format.fieldMappings),
         )
     }
-    val first = formats.first()
     return copy(
         cardFormats = formats,
-        selectedDeckId = first.selectedDeckId,
-        selectedDeckName = first.selectedDeckName,
-        selectedNoteTypeId = first.selectedNoteTypeId,
-        selectedNoteTypeName = first.selectedNoteTypeName,
-        fieldMappings = first.fieldMappings,
         availableDecks = decks,
         availableNoteTypes = noteTypes,
     )

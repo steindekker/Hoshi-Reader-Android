@@ -4,10 +4,13 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.os.Build
+import androidx.compose.animation.core.snap
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.LocalOverscrollFactory
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.LocalRippleConfiguration
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MotionScheme
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
@@ -22,6 +25,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
+
+private object HoshiInkMotion : MotionScheme {
+    override fun <T> defaultSpatialSpec() = snap<T>()
+    override fun <T> fastSpatialSpec() = snap<T>()
+    override fun <T> slowSpatialSpec() = snap<T>()
+    override fun <T> defaultEffectsSpec() = snap<T>()
+    override fun <T> fastEffectsSpec() = snap<T>()
+    override fun <T> slowEffectsSpec() = snap<T>()
+}
 
 private val DarkColorScheme = darkColorScheme(
     primary = Purple80,
@@ -169,9 +181,11 @@ fun HoshiReaderTheme(
         LocalHoshiEInkMode provides eInkMode,
         LocalHoshiDarkTheme provides darkTheme,
         LocalOverscrollFactory provides null,
+        LocalRippleConfiguration provides if (eInkMode) null else LocalRippleConfiguration.current,
     ) {
         MaterialTheme(
             colorScheme = colorScheme,
+            motionScheme = if (eInkMode) HoshiInkMotion else MotionScheme.expressive(),
             typography = Typography,
             content = content
         )

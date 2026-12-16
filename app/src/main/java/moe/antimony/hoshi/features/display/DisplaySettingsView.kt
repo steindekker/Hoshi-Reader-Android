@@ -12,12 +12,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -25,55 +25,50 @@ import androidx.compose.material.icons.rounded.BrightnessAuto
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Contrast
 import androidx.compose.material.icons.rounded.Palette
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SegmentedListItem
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import moe.antimony.hoshi.features.settings.SettingsGroupSpacing
+import moe.antimony.hoshi.features.settings.SettingsLoader
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import kotlin.math.roundToInt
 import moe.antimony.hoshi.R
 import moe.antimony.hoshi.features.reader.ReaderBottomPanel
+import moe.antimony.hoshi.features.reader.ReaderColorChannelSlider
 import moe.antimony.hoshi.features.reader.ReaderColorPickerDialog
 import moe.antimony.hoshi.features.reader.ReaderColorSettingRow
-import moe.antimony.hoshi.features.reader.ReaderSheetTheme
 import moe.antimony.hoshi.features.reader.readerColorBlue
 import moe.antimony.hoshi.features.reader.readerColorFromHexInput
 import moe.antimony.hoshi.features.reader.readerColorGreen
 import moe.antimony.hoshi.features.reader.readerColorRed
-import moe.antimony.hoshi.features.reader.readerSheetStyle
 import moe.antimony.hoshi.features.reader.toReaderColorHexInput
 import moe.antimony.hoshi.features.reader.withReaderColorBlue
 import moe.antimony.hoshi.features.reader.withReaderColorGreen
 import moe.antimony.hoshi.features.reader.withReaderColorRed
 import moe.antimony.hoshi.features.settings.SettingsContent
 import moe.antimony.hoshi.features.settings.SettingsDetailScaffold
+import moe.antimony.hoshi.ui.HoshiEditDialog
 import moe.antimony.hoshi.ui.ErrorDetailsText
 import moe.antimony.hoshi.ui.HoshiAlertDialog
 import moe.antimony.hoshi.ui.HoshiButton
@@ -82,37 +77,43 @@ import moe.antimony.hoshi.ui.asString
 import moe.antimony.hoshi.ui.hoshiOutlinedTextFieldColors
 import moe.antimony.hoshi.ui.theme.LocalSystemDarkTheme
 import moe.antimony.hoshi.ui.theme.hoshiColorScheme
-import moe.antimony.hoshi.ui.theme.hoshiContainerOutline
 import moe.antimony.hoshi.ui.theme.hoshiSurfaces
+import moe.antimony.hoshi.features.settings.SettingsGroup
+import moe.antimony.hoshi.features.settings.SettingsSwitchRow
+import moe.antimony.hoshi.features.settings.SettingsPageMargin
 
 @Composable
 internal fun DisplaySettingsScreen(
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
     viewModel: DisplaySettingsViewModel = hiltViewModel(),
+    host: SettingsLoader<AppDisplaySettings>? = null,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    ReaderSheetTheme {
-        SettingsDetailScaffold(
-            state = state.loadState,
-            title = stringResource(R.string.settings_display),
-            onClose = onClose,
-            modifier = modifier,
-            onRetry = viewModel::retryLoad,
-        ) { padding, settings ->
-            DisplaySettingsContent(
-                viewModel = viewModel,
-                state = state,
-                settings = settings,
-                contentPadding = PaddingValues(
-                    start = 20.dp,
-                    top = padding.calculateTopPadding() + 12.dp,
-                    end = 20.dp,
-                    bottom = 96.dp,
-                ),
-                modifier = Modifier.fillMaxSize(),
-            )
-        }
+    if (host != null) {
+        SideEffect { viewModel.useHostSettings(host.state) }
+    } else {
+        LaunchedEffect(viewModel) { viewModel.observeIfNeeded() }
+    }
+    SettingsDetailScaffold(
+        state = host?.state ?: state.loadState,
+        title = stringResource(R.string.settings_display),
+        onClose = onClose,
+        modifier = modifier,
+        onRetry = host?.retry ?: viewModel::retryLoad,
+    ) { padding, settings ->
+        DisplaySettingsContent(
+            viewModel = viewModel,
+            state = state,
+            settings = settings,
+            contentPadding = PaddingValues(
+                start = SettingsPageMargin,
+                top = padding.calculateTopPadding() + 12.dp,
+                end = SettingsPageMargin,
+                bottom = padding.calculateBottomPadding() + 24.dp,
+            ),
+            modifier = Modifier.fillMaxSize(),
+        )
     }
 }
 
@@ -121,11 +122,9 @@ internal fun DisplaySettingsSheet(
     onDismiss: () -> Unit,
     viewModel: DisplaySettingsViewModel = hiltViewModel(),
 ) {
+    LaunchedEffect(viewModel) { viewModel.observeIfNeeded() }
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    ReaderBottomPanel(
-        sheetStyle = readerSheetStyle(),
-        onDismiss = onDismiss,
-    ) {
+    ReaderBottomPanel(onDismiss = onDismiss) {
         SettingsContent(
             state = state.loadState,
             modifier = Modifier.fillMaxWidth().weight(1f),
@@ -135,7 +134,7 @@ internal fun DisplaySettingsSheet(
                 viewModel = viewModel,
                 state = state,
                 settings = settings,
-                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 24.dp),
+                contentPadding = PaddingValues(start = SettingsPageMargin, end = SettingsPageMargin, bottom = 24.dp),
                 modifier = Modifier.fillMaxWidth().weight(1f),
             )
         }
@@ -158,19 +157,19 @@ private fun DisplaySettingsContent(
             .verticalScroll(scrollState)
             .padding(contentPadding),
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                DisplaySwitchRow(
+        Column(verticalArrangement = Arrangement.spacedBy(SettingsGroupSpacing)) {
+            SettingsGroup {
+                SettingsSwitchRow(
                     label = stringResource(R.string.display_settings_auto_switch),
-                    checked = settings.autoSwitch, enabled = !state.isSaving, index = 0,
-                    icon = Icons.Rounded.BrightnessAuto,
+                    checked = settings.autoSwitch, enabled = !state.isSaving,
+                    leadingContent = { Icon(Icons.Rounded.BrightnessAuto, null) },
                     onCheckedChange = { viewModel.setAutoSwitch(it, systemDark) },
                 )
-                DisplaySwitchRow(
+                SettingsSwitchRow(
                     label = stringResource(R.string.display_settings_eink_mode),
-                    checked = settings.eInkMode, enabled = !state.isSaving, index = 1,
-                    icon = Icons.Rounded.Contrast,
-                    detail = if (settings.eInkMode) stringResource(R.string.display_settings_eink_explanation) else null,
+                    checked = settings.eInkMode, enabled = !state.isSaving,
+                    leadingContent = { Icon(Icons.Rounded.Contrast, null) },
+                    supportingText = if (settings.eInkMode) stringResource(R.string.display_settings_eink_explanation) else null,
                     onCheckedChange = viewModel::setEInkMode,
                 )
             }
@@ -210,7 +209,6 @@ private fun DisplaySettingsContent(
                 AccentSection(
                     settings = settings,
                     interactionEnabled = !state.isSaving,
-                    resolvedDark = resolveDisplaySettings(settings, systemDark).isDark,
                     onSystem = viewModel::selectSystemAccent,
                     onPreset = viewModel::selectAccentPreset,
                     onCustom = viewModel::openAccentEditor,
@@ -334,7 +332,6 @@ private fun PaletteSlotSection(
 private fun AccentSection(
     settings: AppDisplaySettings,
     interactionEnabled: Boolean,
-    resolvedDark: Boolean,
     onSystem: () -> Unit,
     onPreset: (Long) -> Unit,
     onCustom: () -> Unit,
@@ -366,7 +363,8 @@ private fun AccentSection(
                 leadingIcon = { Icon(Icons.Rounded.Palette, null, Modifier.size(16.dp)) },
             )
         }
-        AccentControlPreview(seed = settings.accentSeed.takeIf { settings.accentSource == DisplayAccentSource.Custom }, dark = resolvedDark)
+        // The host already applies the confirmed accent. Only the editor previews a draft.
+        AccentControlPreviewContent()
     }
 }
 
@@ -380,37 +378,31 @@ private fun AccentChoice(
 ) {
     val colors = MaterialTheme.colorScheme
     val foreground = if (selected) colors.onSecondaryContainer else colors.onSurface
-    FilterChip(
+    // Fixed icon slots keep the confirmed selection in place during a pending save.
+    Surface(
         selected = selected,
         enabled = enabled,
         onClick = onClick,
-        label = { Text(label) },
-        leadingIcon = leadingIcon,
-        border = null,
-        colors = FilterChipDefaults.filterChipColors(
-            containerColor = hoshiSurfaces.group,
-            selectedContainerColor = colors.secondaryContainer,
-            labelColor = foreground,
-            selectedLabelColor = foreground,
-            iconColor = foreground,
-            selectedLeadingIconColor = foreground,
-            // A pending save locks input while the confirmed choice stays visible.
-            disabledContainerColor = hoshiSurfaces.group,
-            disabledSelectedContainerColor = colors.secondaryContainer,
-            disabledLabelColor = foreground,
-            disabledLeadingIconColor = foreground,
-        ),
-    )
+        shape = FilterChipDefaults.shape,
+        color = if (selected) colors.secondaryContainer else hoshiSurfaces.group,
+        contentColor = foreground,
+    ) {
+        Row(
+            modifier = Modifier.heightIn(min = FilterChipDefaults.Height)
+                .padding(start = if (leadingIcon == null) 16.dp else 8.dp, end = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            leadingIcon?.invoke()
+            Text(label, style = MaterialTheme.typography.labelLarge)
+        }
+    }
 }
 
 @Composable
-private fun AccentControlPreview(seed: Long?, dark: Boolean) {
-    if (seed == null) {
-        AccentControlPreviewContent()
-    } else {
-        val scheme = remember(seed, dark) { hoshiColorScheme(dark, eInkMode = false, accentSeed = seed) }
-        MaterialTheme(colorScheme = scheme) { AccentControlPreviewContent() }
-    }
+private fun AccentControlPreview(seed: Long, dark: Boolean) {
+    val scheme = remember(seed, dark) { hoshiColorScheme(dark, eInkMode = false, accentSeed = seed) }
+    MaterialTheme(colorScheme = scheme) { AccentControlPreviewContent() }
 }
 
 @Composable
@@ -435,30 +427,6 @@ private fun AccentControlPreviewContent() {
 }
 
 @Composable
-private fun DisplaySwitchRow(
-    label: String,
-    checked: Boolean,
-    enabled: Boolean,
-    index: Int,
-    icon: ImageVector,
-    detail: String? = null,
-    onCheckedChange: (Boolean) -> Unit,
-) {
-    val shapes = ListItemDefaults.segmentedShapes(index, 2)
-    SegmentedListItem(
-        enabled = enabled,
-        shapes = shapes,
-        modifier = Modifier
-            .hoshiContainerOutline(shapes.shape)
-            .clip(shapes.shape)
-            .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onCheckedChange),
-        leadingContent = { Icon(icon, null) },
-        supportingContent = detail?.let { { Text(it) } },
-        trailingContent = { Switch(checked = checked, onCheckedChange = null, enabled = enabled) },
-    ) { Text(label) }
-}
-
-@Composable
 private fun PaletteEditorDialog(
     draft: DisplayPaletteDraft,
     isSaving: Boolean,
@@ -467,8 +435,10 @@ private fun PaletteEditorDialog(
     onDismiss: () -> Unit,
 ) {
     var editing by remember { mutableStateOf<PaletteColorField?>(null) }
-    HoshiAlertDialog(
-        onDismissRequest = { if (!isSaving) onDismiss() },
+    HoshiEditDialog(
+        onDismiss = onDismiss,
+        onSave = onSave,
+        saving = isSaving,
         title = { Text(stringResource(draft.slot.customLabelRes)) },
         text = {
             Column(
@@ -480,34 +450,26 @@ private fun PaletteEditorDialog(
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 PalettePreview(draft)
-                ReaderColorSettingRow(
-                    label = stringResource(R.string.reader_appearance_background_color),
-                    color = draft.backgroundColor,
-                    onClick = { if (!isSaving) editing = PaletteColorField.Background },
-                    horizontalPadding = 0.dp,
-                )
-                ReaderColorSettingRow(
-                    label = stringResource(R.string.reader_appearance_text_color),
-                    color = draft.textColor,
-                    onClick = { if (!isSaving) editing = PaletteColorField.Text },
-                    horizontalPadding = 0.dp,
-                )
-                ReaderColorSettingRow(
-                    label = stringResource(R.string.reader_appearance_info_color),
-                    color = draft.infoColor,
-                    onClick = { if (!isSaving) editing = PaletteColorField.Info },
-                    horizontalPadding = 0.dp,
-                )
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onSave, enabled = !isSaving) {
-                Text(stringResource(R.string.action_save))
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !isSaving) {
-                Text(stringResource(R.string.action_cancel))
+                SettingsGroup {
+                    ReaderColorSettingRow(
+                        label = stringResource(R.string.reader_appearance_background_color),
+                        color = draft.backgroundColor,
+                        enabled = !isSaving,
+                        onClick = { editing = PaletteColorField.Background },
+                    )
+                    ReaderColorSettingRow(
+                        label = stringResource(R.string.reader_appearance_text_color),
+                        color = draft.textColor,
+                        enabled = !isSaving,
+                        onClick = { editing = PaletteColorField.Text },
+                    )
+                    ReaderColorSettingRow(
+                        label = stringResource(R.string.reader_appearance_info_color),
+                        color = draft.infoColor,
+                        enabled = !isSaving,
+                        onClick = { editing = PaletteColorField.Info },
+                    )
+                }
             }
         },
     )
@@ -568,8 +530,11 @@ private fun AccentEditorDialog(
     var input by remember(draft.color) { mutableStateOf(draft.color.toReaderColorHexInput(includeAlpha = false)) }
     val parsed = input.takeIf { it.trim().removePrefix("#").length == 6 }?.let(::readerColorFromHexInput)
     val invalid = input.isNotBlank() && parsed == null
-    HoshiAlertDialog(
-        onDismissRequest = { if (!isSaving) onDismiss() },
+    HoshiEditDialog(
+        onDismiss = onDismiss,
+        onSave = onSave,
+        saving = isSaving,
+        canSave = parsed != null,
         title = { Text(stringResource(R.string.display_settings_custom_accent)) },
         text = {
             Column(
@@ -596,68 +561,38 @@ private fun AccentEditorDialog(
                     colors = hoshiOutlinedTextFieldColors(),
                     modifier = Modifier.fillMaxWidth(),
                 )
-                AccentChannelSlider(
-                    label = stringResource(R.string.reader_appearance_color_red),
-                    value = draft.color.readerColorRed(),
-                    enabled = !isSaving,
-                    onValueChange = { color ->
-                        onUpdate(draft.color.withReaderColorRed(color))
-                        input = draft.color.withReaderColorRed(color).toReaderColorHexInput(includeAlpha = false)
-                    },
-                )
-                AccentChannelSlider(
-                    label = stringResource(R.string.reader_appearance_color_green),
-                    value = draft.color.readerColorGreen(),
-                    enabled = !isSaving,
-                    onValueChange = { color ->
-                        onUpdate(draft.color.withReaderColorGreen(color))
-                        input = draft.color.withReaderColorGreen(color).toReaderColorHexInput(includeAlpha = false)
-                    },
-                )
-                AccentChannelSlider(
-                    label = stringResource(R.string.reader_appearance_color_blue),
-                    value = draft.color.readerColorBlue(),
-                    enabled = !isSaving,
-                    onValueChange = { color ->
-                        onUpdate(draft.color.withReaderColorBlue(color))
-                        input = draft.color.withReaderColorBlue(color).toReaderColorHexInput(includeAlpha = false)
-                    },
-                )
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onSave, enabled = !isSaving && parsed != null) {
-                Text(stringResource(R.string.action_save))
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !isSaving) {
-                Text(stringResource(R.string.action_cancel))
+                Column {
+                    ReaderColorChannelSlider(
+                        label = stringResource(R.string.reader_appearance_color_red),
+                        value = draft.color.readerColorRed(),
+                        enabled = !isSaving,
+                        onValueChange = { color ->
+                            onUpdate(draft.color.withReaderColorRed(color))
+                            input = draft.color.withReaderColorRed(color).toReaderColorHexInput(includeAlpha = false)
+                        },
+                    )
+                    ReaderColorChannelSlider(
+                        label = stringResource(R.string.reader_appearance_color_green),
+                        value = draft.color.readerColorGreen(),
+                        enabled = !isSaving,
+                        onValueChange = { color ->
+                            onUpdate(draft.color.withReaderColorGreen(color))
+                            input = draft.color.withReaderColorGreen(color).toReaderColorHexInput(includeAlpha = false)
+                        },
+                    )
+                    ReaderColorChannelSlider(
+                        label = stringResource(R.string.reader_appearance_color_blue),
+                        value = draft.color.readerColorBlue(),
+                        enabled = !isSaving,
+                        onValueChange = { color ->
+                            onUpdate(draft.color.withReaderColorBlue(color))
+                            input = draft.color.withReaderColorBlue(color).toReaderColorHexInput(includeAlpha = false)
+                        },
+                    )
+                }
             }
         },
     )
-}
-
-@Composable
-private fun AccentChannelSlider(
-    label: String,
-    value: Int,
-    enabled: Boolean,
-    onValueChange: (Int) -> Unit,
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-            Text(value.toString(), style = MaterialTheme.typography.bodyMedium)
-        }
-        Slider(
-            value = value.toFloat(),
-            onValueChange = { onValueChange(it.roundToInt()) },
-            enabled = enabled,
-            valueRange = 0f..255f,
-            steps = 254,
-        )
-    }
 }
 
 private enum class PaletteColorField(val labelRes: Int) {

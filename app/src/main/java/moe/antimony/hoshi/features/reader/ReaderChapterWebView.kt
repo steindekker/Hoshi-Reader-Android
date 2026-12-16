@@ -4,10 +4,8 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Color as AndroidColor
 import android.graphics.Rect
-import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.InsetDrawable
-import android.net.Uri
 import android.os.SystemClock
 import android.view.ActionMode
 import android.view.Gravity
@@ -24,6 +22,9 @@ import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
+import androidx.compose.ui.platform.LocalResources
+import androidx.core.graphics.drawable.toDrawable
+import androidx.core.net.toUri
 import moe.antimony.hoshi.ui.theme.HoshiWebView
 import android.webkit.WebViewClient
 import android.webkit.ValueCallback
@@ -50,8 +51,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.webkit.ScriptHandler
-import androidx.webkit.WebViewCompat
-import androidx.webkit.WebViewFeature
 import java.io.File
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -69,15 +68,18 @@ import moe.antimony.hoshi.features.dictionary.DictionarySettings
 import moe.antimony.hoshi.features.dictionary.openPopupExternalLink
 import moe.antimony.hoshi.features.sasayaki.SasayakiSettings
 import moe.antimony.hoshi.webview.applyHoshiWebViewSecurityDefaults
+import moe.antimony.hoshi.webview.clearTouchListener
 
 @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
 @Composable
 internal fun ChapterWebView(
+    pageSheet: ReaderPageSheet,
     book: EpubBook,
     chapterPosition: ReaderChapterPosition,
     chapterFragment: String?,
     webViewViewportSize: IntSize,
     onReaderViewportSizeChanged: (IntSize) -> Unit,
+    modifier: Modifier = Modifier,
     onPageChanged: (Int) -> Unit = {},
     onWebViewReady: (WebView) -> Unit,
     onRendererTerminated: (WebView) -> Unit,
@@ -98,7 +100,8 @@ internal fun ChapterWebView(
     chapterSasayakiCuesJson: String?,
     chapterCuesReady: Boolean = true,
     chapterCuesVersion: Any? = null,
-    onNavigatePage: (ReaderNavigationDirection) -> Boolean,
+    onNavigatePage: (ReaderNavigationDirection, ReaderPageTurnStart?) -> Boolean,
+    previewHighlights: (Int) -> String?,
     onPageCuesReady: (WebView) -> Unit,
     sasayakiTextColor: Long,
     sasayakiBackgroundColor: Long,
@@ -119,7 +122,6 @@ internal fun ChapterWebView(
     chromeBackdrop: () -> ReaderChromeBackdrop,
     systemDark: Boolean,
     onBeforeRestoreVisible: (WebView) -> ReaderRestoreBeforeVisibleAction? = { null },
-    modifier: Modifier = Modifier,
 ) {
     val currentOnPageChanged = rememberUpdatedState(onPageChanged)
     val currentPageReporting = rememberUpdatedState(readerSettings.usesPageCounts)
@@ -152,7 +154,7 @@ internal fun ChapterWebView(
     val nativePopupEInk = LocalHoshiEInkMode.current
     val context = LocalContext.current
     val readerWebAssets = remember(context) { ReaderWebAssets.load(context) }
-    val viewportDensity = context.resources.displayMetrics.density.coerceAtLeast(1f)
+    val viewportDensity = LocalResources.current.displayMetrics.density.coerceAtLeast(1f)
     val webViewViewportCssSize = remember(webViewViewportSize, viewportDensity) {
         IntSize(
             width = androidPixelsToCssPixels(webViewViewportSize.width.toFloat(), viewportDensity).roundToInt()
@@ -223,13 +225,17 @@ internal fun ChapterWebView(
         webViewViewportSize,
     ) else null
     val restoreToken = readerWebViewRestoreToken(loadKey, webViewRestoreEpoch)
+    // Include in-place changes which don't replace the primary document.
+    val snapshotKey = remember(
+        book, chapterPosition.index, restoreToken, appearanceUpdateKey, readerSettings.blurImages, chapterHighlightsJson,
+    ) { Any() }
     val currentRestoreToken = rememberUpdatedState(restoreToken)
     val currentRestoreCheck = rememberUpdatedState<(String) -> Boolean> { token ->
         token == restoreToken && isRestoreCurrent()
     }
-    fun setupScript() = readerSetupScript(
-        initialProgress = chapterPosition.progress,
-        initialFragment = chapterFragment,
+    fun setupScript(preview: ReaderChapterPosition? = null, token: String = restoreToken) = readerSetupScript(
+        initialProgress = preview?.progress ?: chapterPosition.progress,
+        initialFragment = if (preview == null) chapterFragment else null,
         settings = readerSettings,
         fontFaceUrl = fontFaceUrl,
         fontRenderSpec = fontRenderSpec,
@@ -239,11 +245,12 @@ internal fun ChapterWebView(
         webViewViewportCssSize = webViewViewportCssSize,
         sasayakiTextColor = sasayakiTextColor,
         sasayakiBackgroundColor = sasayakiBackgroundColor,
-        sasayakiCuesJson = chapterSasayakiCuesJson,
-        highlightsJson = chapterHighlightsJson,
-        restoreToken = restoreToken,
+        sasayakiCuesJson = if (preview == null) chapterSasayakiCuesJson else null,
+        highlightsJson = if (preview == null) chapterHighlightsJson else previewHighlights(preview.index),
+        restoreToken = token,
         assets = readerWebAssets,
-        initialChapterIndex = chapterPosition.index,
+        initialChapterIndex = preview?.index ?: chapterPosition.index,
+        previewOnly = preview != null,
     )
     LaunchedEffect(readerWebView, readerAppearanceScript, isWebViewRestoring) {
         if (!isWebViewRestoring) readerWebView?.evaluateJavascript(readerAppearanceScript, null)
@@ -300,7 +307,10 @@ internal fun ChapterWebView(
             .onSizeChanged(onReaderViewportSizeChanged)
             .background(Color(readerSettings.backgroundColor(systemDark))),
         factory = { context ->
-            HoshiReaderWebView(context).apply {
+            val host = ReaderPageTurnHost(context, pageSheet) { direction ->
+                currentOnNavigatePage.value(direction, null)
+            }
+            host.reader.apply {
                 this.onReaderInput = { currentOnReaderInput.value() }
                 applyHoshiWebViewSecurityDefaults()
                 installDocumentPreparation(readerWebAssets.readerDocumentPreparationJs)
@@ -340,9 +350,26 @@ internal fun ChapterWebView(
                 readerWebView = this
                 onWebViewReady(this)
             }
+            host
         },
-        update = { webView ->
+        update = { host ->
+            val webView = host.reader
             if (!webView.acceptsReaderUpdates) return@AndroidView
+            host.bind(
+                readerSettings, readerSettings.backgroundColor(systemDark).toInt(),
+                chapterPosition.index, restoreToken, webViewRestoreEpoch, isWebViewRestoring, snapshotKey,
+            ) { direction ->
+                val target = when (direction) {
+                    ReaderNavigationDirection.Forward -> chapterPosition.nextOrNull(book.chapters.lastIndex)
+                    ReaderNavigationDirection.Backward -> chapterPosition.previousOrNull()
+                } ?: return@bind null
+                ReaderChapterPreview(
+                    host, target, "https://appassets.androidplatform.net/epub/${book.chapters[target.index].href}",
+                    readerWebAssets, ReaderWebResourceBridge(book, fontManager),
+                    setupScript = { token -> setupScript(target, token) },
+                    onRendererGone = host::onPreviewRendererGone,
+                )
+            }
             webView.ttsEnabled = ttsEnabled
             webView.updateNativePopupTheme(nativePopupDark, nativePopupEInk, nativePopupSurfaces.overlay.toArgb(), nativePopupSurfaces.outline.toArgb())
             fun selectAt(x: Float, y: Float, onBlankTap: () -> Unit) {
@@ -400,8 +427,9 @@ internal fun ChapterWebView(
                     webView.setOnScrollChangeListener(null)
                     webView.onContinuousScroll = null
                     webView.bindReaderTouchListener(readerSettings to selectionScanLength) {
-                        object : SwipePageTouchListener(
-                            swipeDistance = readerSettings.pageSwipeThresholdPx.toFloat(),
+                        val ordinary = object : SwipePageTouchListener(
+                            configuration = ViewConfiguration.get(webView.context),
+                            swipesEnabled = !readerSettings.disablePageSwipes,
                         ) {
                             override fun shouldIgnoreReaderGesture(event: MotionEvent): Boolean =
                                 shouldIgnoreReaderGestureEvent(event)
@@ -411,7 +439,7 @@ internal fun ChapterWebView(
                                     if (readerSettings.viewMode == ReaderViewMode.Paginated && readerSettings.paragraphMode && readerSettings.paragraphClickAdvance) {
                                         currentOnReaderInteraction.value()
                                         currentOnClearLookupPopup.value()
-                                        currentOnNavigatePage.value(ReaderNavigationDirection.Forward)
+                                        currentOnNavigatePage.value(ReaderNavigationDirection.Forward, null)
                                     } else {
                                         currentOnReaderTapOutside.value()
                                     }
@@ -425,7 +453,7 @@ internal fun ChapterWebView(
                                     isVerticalWriting = readerSettings.verticalWriting,
                                     swipeDirection = ReaderSwipeDirection.Left,
                                 )
-                                currentOnNavigatePage.value(direction)
+                                currentOnNavigatePage.value(direction, null)
                             }
 
                             override fun onRightSwipe() {
@@ -435,9 +463,12 @@ internal fun ChapterWebView(
                                     isVerticalWriting = readerSettings.verticalWriting,
                                     swipeDirection = ReaderSwipeDirection.Right,
                                 )
-                                currentOnNavigatePage.value(direction)
+                                currentOnNavigatePage.value(direction, null)
                             }
                         }
+                        ReaderPageTurnTouchListener(
+                            host, readerSettings.verticalWriting, ordinary,
+                        ) { direction, drag -> currentOnNavigatePage.value(direction, drag) }
                     }
                 }
             }
@@ -492,7 +523,8 @@ internal fun ChapterWebView(
                 webView.loadUrl(baseUrl)
             }
         },
-        onRelease = { webView ->
+        onRelease = { host ->
+            val webView = host.reader
             if (readerWebView == webView) {
                 readerWebView = null
             }
@@ -633,6 +665,7 @@ internal class HoshiReaderWebView(context: Context) : HoshiWebView(context) {
     /** Close is separate from release: Compose still owns detachment and destruction. */
     fun beginClose() {
         if (!acceptsReaderUpdates) return
+        pageTurnHost?.abort()
         isClosing = true
         animate().cancel()
         readerRestoreGenerations.remove(this)
@@ -644,12 +677,7 @@ internal class HoshiReaderWebView(context: Context) : HoshiWebView(context) {
 
     fun installDocumentPreparation(source: String) {
         if (!acceptsReaderUpdates || documentPreparationScript != null) return
-        if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
-        documentPreparationScript = WebViewCompat.addDocumentStartJavaScript(
-            this,
-            source,
-            setOf("https://appassets.androidplatform.net"),
-        )
+        documentPreparationScript = installReaderPreparationScript(source)
     }
 
     override fun evaluateJavascript(script: String, resultCallback: ValueCallback<String?>?) {
@@ -917,6 +945,8 @@ internal class HoshiReaderWebView(context: Context) : HoshiWebView(context) {
         return super.dispatchTouchEvent(event)
     }
 
+    // WebView handles clicks. This override only cancels pending selection recovery.
+    @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
         cancelSelectionMenuRecoveryTouch()
         return super.onTouchEvent(event)
@@ -983,7 +1013,7 @@ internal class HoshiReaderWebView(context: Context) : HoshiWebView(context) {
             false,
         ).apply {
             isOutsideTouchable = true
-            setBackgroundDrawable(ColorDrawable(AndroidColor.TRANSPARENT))
+            setBackgroundDrawable(AndroidColor.TRANSPARENT.toDrawable())
             elevation = 8f * density
             setOnDismissListener {
                 highlightColorPopup = null
@@ -1075,7 +1105,7 @@ internal class HoshiReaderWebView(context: Context) : HoshiWebView(context) {
 
     fun releaseForDestroy() {
         isReleased = true
-        documentPreparationScript?.remove()
+        documentPreparationScript?.removeReaderPreparationScript()
         documentPreparationScript = null
         removeJavascriptInterface("HoshiNativeSelection")
         removeJavascriptInterface("HoshiReaderScroll")
@@ -1178,7 +1208,7 @@ internal class EpubWebViewClient(
     override fun onPageFinished(view: WebView, url: String?) {
         if (!view.acceptsReaderUpdates()) return
         super.onPageFinished(view, url)
-        if (Uri.parse(url ?: return).host == "appassets.androidplatform.net") {
+        if ((url ?: return).toUri().host == "appassets.androidplatform.net") {
             onReaderPageFinished(view)
         }
     }
@@ -1243,6 +1273,7 @@ internal fun readerSetupScript(
     assets: ReaderWebAssets,
     measurementOnly: Boolean = false,
     initialChapterIndex: Int = 0,
+    previewOnly: Boolean = false,
 ): String {
     val eInkMode = readerJavaScriptStringLiteral(if (settings.eInkMode) "true" else "false")
     val contentLanguageTag = readerJavaScriptStringLiteral(contentLanguageProfile.htmlLang)
@@ -1274,7 +1305,7 @@ internal fun readerSetupScript(
           window.scanNonJapaneseText = $scanNonJapaneseText;
           $selectionSupportScript
           $selectionScript
-          if (!${measurementOnly}) {
+          if (!${measurementOnly || previewOnly}) {
             window.hoshiSelection.configure({
               bridge: 'android-reader',
               nativeSelectionToken: ${readerJavaScriptStringLiteral(restoreToken)},
@@ -1291,7 +1322,8 @@ internal fun readerSetupScript(
               document.head.appendChild(popupHostScript);
             }
           }
-          window.hoshiReaderPageReporting = ${settings.usesPageCounts && !measurementOnly};
+          window.hoshiReaderPageReporting = ${settings.usesPageCounts && !measurementOnly && !previewOnly};
+          window.hoshiPageTurnPreview = $previewOnly;
           window.hoshiSelection.setupFurigana(${readerJavaScriptStringLiteral(settings.furiganaMode.name)});
           $paginationScript
         })();
@@ -1406,13 +1438,37 @@ internal fun WebView.navigatePage(
     onLimit: () -> Boolean,
     onDisplayedProgress: (progress: Double) -> Unit,
     onSaveProgress: (progress: Double) -> Unit,
+    drag: ReaderPageTurnStart? = null,
+    clearOverlays: Boolean = false,
+    canCommit: () -> Boolean = { true },
     onTurnAccepted: () -> Unit = {},
     onTurnCompleted: () -> Unit = {},
+): Boolean {
+    fun commit(kind: ReaderTurnCommit): Boolean {
+        if (!canCommit()) return false
+        if (kind == ReaderTurnCommit.Chapter) return onLimit()
+        commitPage(direction, kind == ReaderTurnCommit.Preview, onLimit, onDisplayedProgress, onSaveProgress,
+            onTurnAccepted, onTurnCompleted)
+        return true
+    }
+    return pageTurnHost?.begin(direction, drag, clearOverlays, ::commit) ?: commit(ReaderTurnCommit.Direct)
+}
+
+private fun WebView.commitPage(
+    direction: ReaderNavigationDirection,
+    fromPreview: Boolean,
+    onLimit: () -> Boolean,
+    onDisplayedProgress: (Double) -> Unit,
+    onSaveProgress: (Double) -> Unit,
+    onTurnAccepted: () -> Unit,
+    onTurnCompleted: () -> Unit,
 ) {
     val documentToken = tag
+    val previewCommitted = if (fromPreview) pageTurnHost?.previewCommitCallback() else null
     val requestId = nextReaderPageTurnProgressRequestId()
     readerPageTurnProgressRequestIds[this] = requestId
-    evaluateJavascript(ReaderPaginationScripts.paginateInvocation(direction)) { result ->
+    val command = if (fromPreview) ReaderPaginationScripts.commitTurn(direction) else ReaderPaginationScripts.paginateInvocation(direction)
+    evaluateJavascript(command) { result ->
         if (tag != documentToken) return@evaluateJavascript
         val navigationResult = ReaderPaginationScripts.navigationResult(result)
         // A later blocked/limit request cannot undo an actual turn's audio pause.
@@ -1428,9 +1484,10 @@ internal fun WebView.navigatePage(
             }
             ReaderNavigationResult.Blocked -> Unit
             ReaderNavigationResult.Limit -> {
-                onLimit()
+                if (!fromPreview) onLimit()
             }
         }
+        previewCommitted?.invoke(navigationResult == ReaderNavigationResult.Advanced)
     }
 }
 
@@ -1458,6 +1515,8 @@ internal class ContinuousScrollTouchListener(
     private var gestureDocumentToken: Any? = null
     private val focusTracker = ReaderContinuousScrollFocusTracker()
 
+    // This observer always returns false so WebView retains the gesture.
+    @SuppressLint("ClickableViewAccessibility")
     override fun onTouch(view: View, event: MotionEvent): Boolean {
         val webView = view as? HoshiReaderWebView ?: return false
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
@@ -1650,13 +1709,14 @@ internal fun WebView.applyReaderSasayakiCues(loadKey: String, cuesJson: String, 
 
 private fun releaseReaderWebView(webView: HoshiReaderWebView) {
     if (webView.isReleased) return
+    webView.pageTurnHost?.abort()
     webView.animate().cancel()
     webView.pendingContinuousSave = null
     readerRestoreGenerations.remove(webView)
     readerAppliedSasayakiCues.remove(webView)
     readerPageTurnProgressRequestIds.remove(webView)
     webView.releaseForDestroy()
-    webView.setOnTouchListener(null)
+    webView.clearTouchListener()
     webView.setOnScrollChangeListener(null)
     webView.webViewClient = WebViewClient()
     webView.removeJavascriptInterface("HoshiTextSelection")

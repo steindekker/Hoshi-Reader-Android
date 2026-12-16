@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.time.LocalDate
+import java.time.ZoneId
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -45,8 +46,6 @@ internal class StatisticsViewModel internal constructor(
         readerSettingsRepository: ReaderSettingsRepository,
         dateProvider: StatisticsDateProvider,
         @DefaultDispatcher calculationDispatcher: CoroutineDispatcher,
-        statisticsStore: moe.antimony.hoshi.epub.BookStatisticsStore,
-        syncStorage: moe.antimony.hoshi.features.sync.SyncStorage,
     ) : this(
         repository = repository,
         settings = settingsRepository.settings,
@@ -55,23 +54,17 @@ internal class StatisticsViewModel internal constructor(
         dateProvider = dateProvider,
         calculationDispatcher = calculationDispatcher,
         coroutineScope = null,
-    ) {
-        val syncReload = SyncReloadScheduler(scope, { syncStorage.applyReaderState != null }, ::reload)
-        scope.launch {
-            combine(statisticsStore.changes, syncStorage.booksChanged, resetMinutes) { _, _, _ -> Unit }
-                .collect { syncReload.schedule() }
-        }
-    }
+    )
 
     private val scope: CoroutineScope
         get() = coroutineScope ?: viewModelScope
 
-    private val snapshot = MutableStateFlow(StatisticsSnapshot(days = emptyList(), availableYears = emptyList()))
+    private val snapshot = MutableStateFlow<StatisticsSnapshot?>(null)
     private val selection = MutableStateFlow(StatisticsSelectionState(today = dateProvider.currentDate(0)))
     private val isLoading = MutableStateFlow(true)
     private val _uiState = MutableStateFlow(
         buildStatisticsUiState(
-            snapshot = snapshot.value,
+            loadedSnapshot = snapshot.value,
             settings = StatisticsTargetSettings(),
             selection = selection.value,
             isLoading = true,
@@ -81,6 +74,9 @@ internal class StatisticsViewModel internal constructor(
     private var reloadJob: Job? = null
     private var reloadGeneration = 0
     private var observationJob: Job? = null
+    private var resumed = false
+    private var loadedVersion: SnapshotVersion? = null
+    private val scheduledRefresh = SyncReloadScheduler(scope, { !resumed }, ::refreshIfNeeded)
     private val loadError = MutableStateFlow<UiText?>(null)
 
     init {
@@ -91,12 +87,22 @@ internal class StatisticsViewModel internal constructor(
         observationJob = scope.launch {
             try {
                 coroutineScope {
-                    launch { resetMinutes.collect { refreshCalendar(it) } }
+                    launch {
+                        combine(repository.changes.revisions, resetMinutes) { _, minutes -> minutes }
+                            .collect { minutes ->
+                                val first = selection.value.resetMinutes == null
+                                refreshCalendar(minutes)
+                                if (resumed) {
+                                    if (first) refreshIfNeeded()
+                                    else if (loadedVersion != currentVersion()) scheduledRefresh.schedule()
+                                }
+                            }
+                    }
                     val confirmedSelection = selection.filter { it.resetMinutes != null }
                     combine(snapshot, settings, confirmedSelection, isLoading) { snapshot, settings, selection, isLoading ->
                         withContext(calculationDispatcher) {
                             buildStatisticsUiState(
-                                snapshot = snapshot,
+                                loadedSnapshot = snapshot,
                                 settings = settings,
                                 selection = selection,
                                 isLoading = isLoading,
@@ -124,11 +130,37 @@ internal class StatisticsViewModel internal constructor(
         _uiState.update { it.copy(loadError = null) }
     }
 
+    private data class SnapshotVersion(val data: StatisticsChanges.Revision, val resetMinutes: Int, val zone: ZoneId)
+
+    private fun currentVersion(): SnapshotVersion? = selection.value.resetMinutes?.let {
+        SnapshotVersion(repository.changes.current, it, dateProvider.zoneId)
+    }
+
+    fun onResume() {
+        resumed = true
+        refreshCalendar()
+        if (observationJob?.isActive != true) observeSettings()
+        refreshIfNeeded()
+    }
+
+    fun onPause() {
+        resumed = false
+        scheduledRefresh.cancel()
+    }
+
+    private fun refreshIfNeeded() {
+        if (!resumed || reloadJob?.isActive == true) return
+        val version = currentVersion() ?: return
+        if (version != loadedVersion || snapshot.value?.skippedCorruptBookIds?.isNotEmpty() == true) reload()
+    }
+
     fun reload() {
+        scheduledRefresh.cancel()
         dismissLoadError()
         refreshCalendar()
         if (observationJob?.isActive != true) observeSettings()
         val generation = ++reloadGeneration
+        val version = currentVersion()
         reloadJob?.cancel()
         reloadJob = scope.launch {
             isLoading.value = true
@@ -136,11 +168,15 @@ internal class StatisticsViewModel internal constructor(
                 val loaded = repository.loadSnapshot()
                 if (generation == reloadGeneration) {
                     snapshot.value = loaded
+                    loadedVersion = version
+                    // A write during a read must not be acknowledged by the older snapshot.
+                    if (resumed && version != currentVersion()) scheduledRefresh.schedule()
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
                 if (generation == reloadGeneration) {
+                    loadedVersion = null
                     showLoadError(UiText.Resource(R.string.statistics_operation_failed).withErrorDetails(error))
                 }
             } finally {
@@ -234,11 +270,12 @@ private data class StatisticsSelectionState(
 )
 
 private fun buildStatisticsUiState(
-    snapshot: StatisticsSnapshot,
+    loadedSnapshot: StatisticsSnapshot?,
     settings: StatisticsTargetSettings,
     selection: StatisticsSelectionState,
     isLoading: Boolean,
 ): StatisticsUiState {
+    val snapshot = loadedSnapshot ?: StatisticsSnapshot(days = emptyList(), availableYears = emptyList())
     val today = selection.today
     val daysByDate = snapshot.days.associateBy { it.date }
     val rangeMode = selection.rangeMode
@@ -258,6 +295,7 @@ private fun buildStatisticsUiState(
     val detailDays = selectedBucket?.let { bucket -> rangeDays.filter { bucket.contains(it.date) } } ?: rangeDays
     val distributionRows = distributionRows(detailDays)
     return StatisticsUiState(
+        hasSnapshot = loadedSnapshot != null,
         isLoading = isLoading,
         today = todaySummary(daysByDate, today, settings),
         settings = StatisticsTargetSettingsUi(

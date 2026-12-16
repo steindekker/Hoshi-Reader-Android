@@ -20,7 +20,7 @@ import moe.antimony.hoshi.features.anki.BingImageSearchSource
 import moe.antimony.hoshi.features.anki.ExampleSentenceSource
 import moe.antimony.hoshi.features.anki.ImageSearchSource
 import moe.antimony.hoshi.features.anki.MassifExampleSentenceSource
-import moe.antimony.hoshi.features.anki.ankiSettingsRepository
+import moe.antimony.hoshi.features.anki.ProfileAnkiSettingsRepository
 import moe.antimony.hoshi.features.audio.AudioSettingsRepository
 import moe.antimony.hoshi.features.audio.AudioRequestHandler
 import moe.antimony.hoshi.features.audio.LocalAudioRepository
@@ -168,11 +168,10 @@ internal object HoshiAppModule {
     @Provides
     @Singleton
     fun provideAnkiSettingsRepository(
-        @ApplicationContext context: Context,
         profileRepository: ProfileRepository,
         @IoDispatcher ioDispatcher: CoroutineDispatcher,
     ): AnkiSettingsRepository =
-        context.ankiSettingsRepository(profileRepository, ioDispatcher)
+        ProfileAnkiSettingsRepository(profileRepository, ioDispatcher)
 
     @Provides
     @Singleton

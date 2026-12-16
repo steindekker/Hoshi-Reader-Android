@@ -12,38 +12,37 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.waterfall
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.ShowChart
-import androidx.compose.material.icons.rounded.FastForward
-import androidx.compose.material.icons.rounded.FastRewind
+import androidx.compose.material.icons.automirrored.rounded.Toc
+import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material.icons.rounded.FormatSize
-import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.Timer
-import androidx.compose.material.icons.rounded.TravelExplore
-import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material3.FloatingActionButtonMenu
 import androidx.compose.material3.ColorScheme
-import androidx.compose.material3.animateFloatingActionButton
-import androidx.compose.material3.MaterialExpressiveTheme
-import androidx.compose.material3.MotionScheme
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -51,6 +50,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -74,10 +74,11 @@ import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.ceil
+import moe.antimony.hoshi.ui.HoshiIcons
 import moe.antimony.hoshi.R
 import moe.antimony.hoshi.ui.HoshiFabAction
+import moe.antimony.hoshi.ui.HoshiFabVisibility
 import moe.antimony.hoshi.ui.HoshiFabMenuToggle
-import moe.antimony.hoshi.ui.HoshiInkMotion
 import moe.antimony.hoshi.ui.HoshiFabMenuItem
 
 @Composable
@@ -115,8 +116,8 @@ internal fun ReaderTopInfo(
     Box(modifier = modifier.fillMaxWidth()) {
         val showStartControls = showStatisticsToggle || showBackJump
         val showEndControls = showSasayakiToggle || showForwardJump
-        var startControlWidth by remember { mutableStateOf(0) }
-        var endControlWidth by remember { mutableStateOf(0) }
+        var startControlWidth by remember { mutableIntStateOf(0) }
+        var endControlWidth by remember { mutableIntStateOf(0) }
         val density = LocalDensity.current
         val dynamicTitlePadding = with(density) {
             val maxControlWidth = maxOf(
@@ -332,10 +333,10 @@ private fun ReaderJumpHistoryButton(
 }
 
 internal fun readerStatisticsTopToggleIcon(isTracking: Boolean): ImageVector =
-    if (isTracking) Icons.Rounded.Timer else Icons.AutoMirrored.Rounded.ShowChart
+    if (isTracking) Icons.Rounded.Timer else Icons.Outlined.Timer
 
 internal fun readerSasayakiTopToggleIcon(isPlaying: Boolean): ImageVector =
-    if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.GraphicEq
+    if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow
 
 @Composable
 internal fun ReaderFocusModeToggleArea(
@@ -449,6 +450,12 @@ private fun readerBottomChromeInfoHeight(layout: ReaderChromeLayout, eInkMode: B
 
 private val BottomInkInfoPadding = 3.dp
 
+// Navigation is hidden while reading. Reserve the larger of the reader's
+// clearance and any physical obstruction without changing the WebView bounds.
+@Composable
+internal fun readerFabInsets(bottom: Dp, top: Dp = 0.dp): WindowInsets =
+    WindowInsets.displayCutout.union(WindowInsets.waterfall).union(WindowInsets(top = top, bottom = bottom))
+
 @Composable
 internal fun BoxScope.ReaderBottomChrome(
     state: ReaderChromeState,
@@ -465,18 +472,20 @@ internal fun BoxScope.ReaderBottomChrome(
     onReadingSettings: () -> Unit,
     onStatistics: (() -> Unit)?,
     onSasayaki: (() -> Unit)?,
+    modifier: Modifier = Modifier,
     onTts: (() -> Unit)? = null,
     metrics: ReaderBottomChromeMetrics,
-    modifier: Modifier = Modifier,
     visible: Boolean = true,
+    pageSheet: ReaderPageSheet? = null,
     scrubbing: Boolean = false,
     scrubber: (@Composable (inputEnabled: Boolean, bottomInfo: (@Composable () -> Unit)?) -> Unit)? = null,
 ) {
+    if (pageSheet?.hideBottomChrome == true) return
     val controlsHeight = readerBottomChromeControlsHeight(layout, metrics, scrubber != null, settings.eInkMode)
     val buttonSize = metrics.buttonSizeDp.dp
     val fabScheme = rememberReaderFabColorScheme(settings)
-    val bottomChromeHeight =
-        8.dp + controlsHeight + metrics.bottomPaddingDp.dp + metrics.bottomSafeAreaDp.dp
+    val safeArea = readerFabInsets(bottom = metrics.bottomSafeAreaDp.dp)
+    val bottomChromeHeight = 8.dp + controlsHeight + metrics.bottomPaddingDp.dp
     var entered by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { entered = true }
     val showFabs = visible && (settings.eInkMode || entered) && !scrubbing
@@ -491,6 +500,7 @@ internal fun BoxScope.ReaderBottomChrome(
     Box(
         modifier = modifier
             .fillMaxWidth()
+            .windowInsetsPadding(safeArea.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
             .height(bottomChromeHeight)
             .padding(
                 start = metrics.horizontalPaddingDp.dp,
@@ -526,7 +536,7 @@ internal fun BoxScope.ReaderBottomChrome(
             } else if (visible && bottomInfo != null) {
                 Box(Modifier.align(Alignment.Center)) { bottomInfo() }
             }
-            ReaderFabVisibility(
+            HoshiFabVisibility(
                 visible = showFabs && settings.showReaderBackButton,
                 eInkMode = settings.eInkMode,
                 alignment = Alignment.BottomStart,
@@ -549,11 +559,14 @@ internal fun BoxScope.ReaderBottomChrome(
         bottomRowClearance = controlsHeight - buttonSize,
         onGoTo = onGoTo, onDisplaySettings = onDisplaySettings, onReadingSettings = onReadingSettings,
         onStatistics = onStatistics, onSasayaki = onSasayaki, onTts = onTts,
-        modifier = Modifier.align(Alignment.BottomEnd).statusBarsPadding().padding(
-            // FloatingActionButtonMenu already includes 16 dp on these edges.
-            end = metrics.horizontalPaddingDp.dp - 16.dp,
-            bottom = (metrics.bottomSafeAreaDp + metrics.bottomPaddingDp).dp - 16.dp,
-        ),
+        modifier = Modifier.align(Alignment.BottomEnd)
+            .statusBarsPadding()
+            .windowInsetsPadding(safeArea)
+            .padding(
+                // FloatingActionButtonMenu already includes 16 dp on these edges.
+                end = metrics.horizontalPaddingDp.dp - 16.dp,
+                bottom = metrics.bottomPaddingDp.dp - 16.dp,
+            ),
     )
 }
 
@@ -626,6 +639,7 @@ internal fun ReaderBottomSafeProgress(
     onSasayakiSkipForward: () -> Unit,
     onRestartSentence: () -> Unit,
     modifier: Modifier = Modifier,
+    skipSeconds: Int? = null,
 ) {
     val progress = readerBottomSafeProgressText(
         state = state,
@@ -644,6 +658,7 @@ internal fun ReaderBottomSafeProgress(
                 .clickable(onClick = onTapSafeArea),
         )
         if (sasayakiPlaybackControls.visible) {
+            val skipIcons = readerSkipIcons(skipSeconds)
             Row(
                 modifier = Modifier
                     .align(Alignment.CenterStart)
@@ -663,7 +678,7 @@ internal fun ReaderBottomSafeProgress(
                 ReaderBottomSafePlaybackButton(
                     controls = sasayakiPlaybackControls,
                     colors = colors,
-                    icon = Icons.Rounded.FastRewind,
+                    icon = skipIcons.previous,
                     contentDescription = stringResource(R.string.sasayaki_rewind),
                     onClick = onSasayakiSkipBackward,
                 )
@@ -681,7 +696,7 @@ internal fun ReaderBottomSafeProgress(
                 ReaderBottomSafePlaybackButton(
                     controls = sasayakiPlaybackControls,
                     colors = colors,
-                    icon = Icons.Rounded.FastForward,
+                    icon = skipIcons.next,
                     contentDescription = stringResource(R.string.sasayaki_fast_forward),
                     onClick = onSasayakiSkipForward,
                 )
@@ -735,33 +750,6 @@ private fun ReaderBottomSafePlaybackButton(
 }
 
 @Composable
-private fun ReaderFabVisibility(
-    visible: Boolean,
-    eInkMode: Boolean,
-    alignment: Alignment,
-    modifier: Modifier = Modifier,
-    content: @Composable () -> Unit,
-) {
-    if (eInkMode) {
-        if (visible) Box(modifier) { content() }
-    } else {
-        val motion = MotionScheme.expressive()
-        var hasSize by remember { mutableStateOf(false) }
-        Box(
-            modifier.onSizeChanged { hasSize = it.width > 0 }.animateFloatingActionButton(
-                visible = visible,
-                alignment = alignment,
-                scaleAnimationSpec = motion.fastSpatialSpec(),
-                alphaAnimationSpec = motion.fastEffectsSpec(),
-            ),
-        ) {
-            // Material measures the FAB at zero when its exit finishes.
-            if (visible || hasSize) content()
-        }
-    }
-}
-
-@Composable
 private fun ReaderFabMenu(
     colorScheme: ColorScheme,
     visible: Boolean,
@@ -778,17 +766,13 @@ private fun ReaderFabMenu(
     modifier: Modifier = Modifier,
 ) {
     var dismissedBySelection by remember { mutableStateOf(false) }
-    MaterialExpressiveTheme(
-        colorScheme = colorScheme,
-        motionScheme = if (eInkMode) HoshiInkMotion else MotionScheme.expressive(),
-        typography = MaterialTheme.typography,
-    ) {
+    MaterialTheme(colorScheme = colorScheme) {
         FloatingActionButtonMenu(
             expanded = expanded,
             modifier = modifier,
             button = {
                 // Material leaves 8 dp above the toggle. Reserve more only for tall progress text.
-                ReaderFabVisibility(
+                HoshiFabVisibility(
                     visible, eInkMode, Alignment.BottomEnd,
                     modifier = Modifier.padding(top = (bottomRowClearance - 8.dp).coerceAtLeast(0.dp)),
                 ) {
@@ -831,10 +815,10 @@ internal fun readerBottomMenuIcon(destination: ReaderMenuDestination): ImageVect
     when (destination) {
         ReaderMenuDestination.Display -> Icons.Rounded.Palette
         ReaderMenuDestination.ReadingSettings -> Icons.Rounded.FormatSize
-        ReaderMenuDestination.GoTo -> Icons.Rounded.TravelExplore
-        ReaderMenuDestination.Statistics -> Icons.AutoMirrored.Rounded.ShowChart
-        ReaderMenuDestination.Tts -> Icons.Rounded.GraphicEq
-        ReaderMenuDestination.Sasayaki -> Icons.Rounded.GraphicEq
+        ReaderMenuDestination.GoTo -> Icons.AutoMirrored.Rounded.Toc
+        ReaderMenuDestination.Statistics -> HoshiIcons.Statistics
+        ReaderMenuDestination.Tts -> HoshiIcons.TextToSpeech
+        ReaderMenuDestination.Sasayaki -> HoshiIcons.Audiobook
     }
 
 @Composable

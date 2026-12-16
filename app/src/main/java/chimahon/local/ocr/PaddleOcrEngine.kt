@@ -98,6 +98,7 @@ class PaddleOcrEngine(
 
     fun init() = init(PaddleOcrOptions(numThreads = deviceThreads))
 
+    @android.annotation.SuppressLint("UnsafeDynamicallyLoadedCode")
     fun init(options: PaddleOcrOptions): Boolean = synchronized(lock) {
         if (isInitialized) return true
 

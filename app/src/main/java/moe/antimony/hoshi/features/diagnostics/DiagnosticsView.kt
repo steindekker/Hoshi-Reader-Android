@@ -1,65 +1,57 @@
 package moe.antimony.hoshi.features.diagnostics
 
+import moe.antimony.hoshi.ui.HoshiIcons
 import moe.antimony.hoshi.ui.theme.hoshiSurfaces
 import android.content.Intent
-import android.net.Uri
+import androidx.core.net.toUri
 import android.content.ClipData
+import android.content.ClipDescription
+import android.os.Build
+import android.os.PersistableBundle
+import android.widget.Toast
 import androidx.core.content.FileProvider
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.Lifecycle
-import androidx.activity.compose.BackHandler
+import moe.antimony.hoshi.features.settings.SettingsContent
+import moe.antimony.hoshi.features.settings.SettingsGroupSpacing
+import moe.antimony.hoshi.features.settings.SettingsLoadState
+import moe.antimony.hoshi.features.settings.SettingsPagePadding
+import moe.antimony.hoshi.features.settings.StaticSettingsDetailScaffold
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.SaveAlt
 import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.material3.CenterAlignedTopAppBar
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.ListItemShapes
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ListItem
-import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.ProvideTextStyle
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import java.io.IOException
@@ -73,29 +65,30 @@ import kotlinx.coroutines.launch
 import moe.antimony.hoshi.R
 import moe.antimony.hoshi.ui.ErrorDetailsText
 import moe.antimony.hoshi.ui.asString
-import moe.antimony.hoshi.features.settings.GroupCard
-import moe.antimony.hoshi.features.settings.GroupDivider
 import moe.antimony.hoshi.features.settings.SectionTitle
+import moe.antimony.hoshi.features.settings.SettingsGroup
+import moe.antimony.hoshi.features.settings.SettingsNavigationRow
+import moe.antimony.hoshi.features.settings.SettingsItem
+import moe.antimony.hoshi.features.settings.settingsItems
 
 @Composable
 fun DiagnosticsView(
     onClose: () -> Unit,
     onOpenRecords: (DiagnosticsRecordKind) -> Unit,
-    records: DiagnosticsRecordKind? = null,
     modifier: Modifier = Modifier,
+    records: DiagnosticsRecordKind? = null,
 ) {
     val viewModel: DiagnosticsViewModel = hiltViewModel()
-    DiagnosticsScreen(viewModel, onClose, onOpenRecords, records, modifier, webViewDebugging = { WebViewDebuggingSetting() })
+    DiagnosticsScreen(viewModel, onClose, onOpenRecords, modifier, records, webViewDebugging = { WebViewDebuggingSetting() })
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun DiagnosticsScreen(
     viewModel: DiagnosticsViewModel,
     onClose: () -> Unit,
     onOpenRecords: (DiagnosticsRecordKind) -> Unit,
-    records: DiagnosticsRecordKind? = null,
     modifier: Modifier = Modifier,
+    records: DiagnosticsRecordKind? = null,
     webViewDebugging: @Composable () -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -104,9 +97,9 @@ internal fun DiagnosticsScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val state by viewModel.state.collectAsStateWithLifecycle()
     val report = state.report
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { viewModel.reload() }
+    LifecycleEventEffect(Lifecycle.Event.ON_START) { viewModel.reload() }
     var operationError by remember { mutableStateOf<String?>(null) }
-    var selectedDetails by remember { mutableStateOf<String?>(null) }
+    var selectedDetails by remember { mutableStateOf<DiagnosticRecordDetails?>(null) }
     val pageTitle = stringResource(when (records) {
         null -> R.string.settings_diagnostics
         DiagnosticsRecordKind.Crashes -> R.string.diagnostics_crash_records
@@ -148,24 +141,44 @@ internal fun DiagnosticsScreen(
         details = stringResource(R.string.diagnostics_runtime_details),
         trace = stringResource(R.string.diagnostics_runtime_trace),
     )
+    val recordedTitle = stringResource(R.string.diagnostics_recorded_environment, pageTitle)
+    val currentTitle = stringResource(R.string.diagnostics_current_environment, pageTitle)
+    val missingEnvironment = stringResource(R.string.diagnostics_missing_environment)
+
     val locale = resources.configuration.locales.toLanguageTags()
     selectedDetails?.let { details ->
+        val clipboard = LocalClipboard.current
         HoshiAlertDialog(
             onDismissRequest = { selectedDetails = null },
             title = { Text(pageTitle) },
             text = {
                 ProvideTextStyle(MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)) {
-                    ErrorDetailsText(details)
+                    ErrorDetailsText(details.preview)
                 }
             },
             confirmButton = {
                 TextButton(onClick = { selectedDetails = null }) { Text(stringResource(R.string.action_close)) }
             },
+            dismissButton = {
+                TextButton(onClick = {
+                    scope.launch {
+                        try {
+                            clipboard.setClipEntry(details.clipEntry(pageTitle))
+                            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                                Toast.makeText(context, R.string.diagnostics_copied, Toast.LENGTH_SHORT).show()
+                            }
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (error: Exception) {
+                            operationError = resources.getString(R.string.diagnostics_copy_failed).withErrorDetails(error)
+                        }
+                    }
+                }) { Text(stringResource(R.string.diagnostics_copy_all)) }
+            },
         )
     }
     val buildCommitLabel = stringResource(R.string.build_commit)
     val shareText = remember(report, locale) { report?.toShareText(nonfatalLabels, buildCommitLabel).orEmpty() }
-    BackHandler(onBack = onClose)
     val saveLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
         if (uri == null || shareText.isBlank()) return@rememberLauncherForActivityResult
         scope.launch {
@@ -180,121 +193,94 @@ internal fun DiagnosticsScreen(
         }
     }
 
-    Scaffold(
+    StaticSettingsDetailScaffold(
+        title = pageTitle,
+        loading = report == null && state.loadError == null,
+        onClose = onClose,
         modifier = modifier,
-        containerColor = hoshiSurfaces.page,
-        contentColor = MaterialTheme.colorScheme.onBackground,
         snackbarHost = { SnackbarHost(snackbarHostState) },
-        topBar = {
-            CenterAlignedTopAppBar(
-                title = { Text(pageTitle) },
-                navigationIcon = {
-                    IconButton(onClick = onClose) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = stringResource(R.string.action_back))
+        actions = {
+            IconButton(
+                enabled = shareText.isNotBlank(),
+                onClick = { saveLauncher.launch(diagnosticsExportFileName()) },
+            ) {
+                Icon(HoshiIcons.SaveFile, contentDescription = stringResource(R.string.diagnostics_save))
+            }
+            IconButton(
+                enabled = shareText.isNotBlank(),
+                onClick = {
+                    scope.launch {
+                        try {
+                            val file = viewModel.shareFile(shareText)
+                            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                            val sendIntent = Intent(Intent.ACTION_SEND)
+                                .setType("text/plain")
+                                .putExtra(Intent.EXTRA_SUBJECT, resources.getString(R.string.diagnostics_share_subject))
+                                .putExtra(Intent.EXTRA_STREAM, uri)
+                                .apply { clipData = ClipData.newRawUri("", uri) }
+                                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            context.startActivity(Intent.createChooser(sendIntent, resources.getString(R.string.diagnostics_share)))
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (error: Exception) {
+                            operationError = resources.getString(R.string.diagnostics_share_failed).withErrorDetails(error)
+                        }
                     }
                 },
-                actions = {
-                    IconButton(
-                        enabled = shareText.isNotBlank(),
-                        onClick = { saveLauncher.launch(diagnosticsExportFileName()) },
-                    ) {
-                        Icon(Icons.Rounded.SaveAlt, contentDescription = stringResource(R.string.diagnostics_save))
-                    }
-                    IconButton(
-                        enabled = shareText.isNotBlank(),
-                        onClick = {
-                            scope.launch {
-                                try {
-                                    val file = viewModel.shareFile(shareText)
-                                    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-                                    val sendIntent = Intent(Intent.ACTION_SEND)
-                                        .setType("text/plain")
-                                        .putExtra(Intent.EXTRA_SUBJECT, resources.getString(R.string.diagnostics_share_subject))
-                                        .putExtra(Intent.EXTRA_STREAM, uri)
-                                        .apply { clipData = ClipData.newRawUri("", uri) }
-                                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                    context.startActivity(Intent.createChooser(sendIntent, resources.getString(R.string.diagnostics_share)))
-                                } catch (cancelled: CancellationException) {
-                                    throw cancelled
-                                } catch (error: Exception) {
-                                    operationError = resources.getString(R.string.diagnostics_share_failed).withErrorDetails(error)
-                                }
-                            }
-                        },
-                    ) {
-                        Icon(Icons.Rounded.Share, contentDescription = stringResource(R.string.diagnostics_share))
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = hoshiSurfaces.page,
-                    scrolledContainerColor = hoshiSurfaces.page,
-                ),
-            )
+            ) {
+                Icon(Icons.Rounded.Share, contentDescription = stringResource(R.string.diagnostics_share))
+            }
         },
     ) { innerPadding ->
-        if (report == null) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding),
-                contentAlignment = Alignment.Center,
-            ) {
-                CircularProgressIndicator()
-            }
-        } else {
+        SettingsContent(
+            state = if (report == null) SettingsLoadState.Loading else SettingsLoadState.Loaded(report),
+            alreadyWaited = true,
+            modifier = Modifier.fillMaxSize().padding(innerPadding),
+        ) { report ->
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding),
-                contentPadding = PaddingValues(16.dp),
+                contentPadding = SettingsPagePadding,
             ) {
                 when (records) {
                     null -> {
                         item {
-                            GroupCard {
+                            SettingsGroup {
                                 DiagnosticsInfoRow(stringResource(R.string.diagnostics_package_name), report.packageName)
-                                GroupDivider()
                                 DiagnosticsInfoRow(stringResource(R.string.diagnostics_version_name), report.versionName)
-                                GroupDivider()
                                 DiagnosticsInfoRow(stringResource(R.string.diagnostics_version_code), report.versionCode.toString())
-                                GroupDivider()
                                 val commit = report.buildCommit
-                                DiagnosticsInfoRow(
-                                    stringResource(R.string.build_commit),
-                                    commit?.shortSha ?: stringResource(R.string.diagnostics_unavailable),
-                                    onClick = commit?.let {
-                                        {
-                                            viewModel.openBuildCommit { url ->
-                                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                                            }
+                                val commitLabel = stringResource(R.string.build_commit)
+                                if (commit != null) {
+                                    SettingsNavigationRow(commitLabel, external = true, supportingText = commit.shortSha) {
+                                        viewModel.openBuildCommit { url ->
+                                            context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri()))
                                         }
-                                    },
-                                )
-                                GroupDivider()
+                                    }
+                                } else {
+                                    DiagnosticsInfoRow(commitLabel, stringResource(R.string.diagnostics_unavailable))
+                                }
                                 DiagnosticsInfoRow(stringResource(R.string.diagnostics_android_sdk), report.sdkInt.toString())
                             }
-                            Spacer(Modifier.height(24.dp))
+                            Spacer(Modifier.height(SettingsGroupSpacing))
                             SectionTitle(stringResource(R.string.diagnostics_webview))
-                            GroupCard {
+                            SettingsGroup {
                                 DiagnosticsInfoRow(stringResource(R.string.diagnostics_package_name),
                                     report.webViewPackageName ?: stringResource(R.string.diagnostics_unavailable))
-                                GroupDivider()
                                 DiagnosticsInfoRow(stringResource(R.string.diagnostics_version_name),
                                     report.webViewVersionName ?: stringResource(R.string.diagnostics_unavailable))
-                                GroupDivider()
                                 webViewDebugging()
                             }
-                            Spacer(Modifier.height(24.dp))
-                            GroupCard {
-                                DiagnosticsNavigationRow(stringResource(R.string.diagnostics_crash_records)) {
+                            Spacer(Modifier.height(SettingsGroupSpacing))
+                            SettingsGroup {
+                                SettingsNavigationRow(stringResource(R.string.diagnostics_crash_records)) {
                                     onOpenRecords(DiagnosticsRecordKind.Crashes)
                                 }
-                                GroupDivider()
-                                DiagnosticsNavigationRow(stringResource(R.string.diagnostics_handled_errors)) {
+                                SettingsNavigationRow(stringResource(R.string.diagnostics_handled_errors)) {
                                     onOpenRecords(DiagnosticsRecordKind.RuntimeErrors)
                                 }
-                                GroupDivider()
-                                DiagnosticsNavigationRow(stringResource(R.string.diagnostics_process_exits)) {
+                                SettingsNavigationRow(stringResource(R.string.diagnostics_process_exits)) {
                                     onOpenRecords(DiagnosticsRecordKind.ProcessExits)
                                 }
                             }
@@ -304,9 +290,11 @@ internal fun DiagnosticsScreen(
                         if (report.nonfatalErrors.isEmpty()) {
                             item { DiagnosticsEmptyText(stringResource(R.string.diagnostics_no_handled_errors)) }
                         }
-                        items(report.nonfatalErrors) { error ->
-                            DiagnosticsRecordRow(error.operation, error.timestampMillis, error.message) {
-                                selectedDetails = error.toReportText(nonfatalLabels)
+                        settingsItems(report.nonfatalErrors) { error, shapes ->
+                            DiagnosticsRecordRow(shapes, error.operation, error.timestampMillis, error.message) {
+                                selectedDetails = DiagnosticRecordDetails(
+                                    error.environment.recordedHeader(recordedTitle, missingEnvironment) + error.toReportText(nonfatalLabels),
+                                )
                             }
                         }
                     }
@@ -315,19 +303,21 @@ internal fun DiagnosticsScreen(
                         if (crashes.isEmpty()) {
                             item { DiagnosticsEmptyText(stringResource(R.string.diagnostics_no_crashes)) }
                         } else {
-                            items(crashes) { crash ->
+                            settingsItems(crashes) { crash, shapes ->
                                 val title = if (crash is CrashDiagnosticRecord.Captured) {
                                     R.string.diagnostics_captured_crash
                                 } else {
                                     crash.reason.messageRes()
                                 }
-                                DiagnosticsRecordRow(stringResource(title), crash.timestampMillis,
+                                DiagnosticsRecordRow(shapes, stringResource(title), crash.timestampMillis,
                                     crash.summary) {
                                     selectedDetails = when (crash) {
-                                        is CrashDiagnosticRecord.Captured -> crash.record.text
-                                        is CrashDiagnosticRecord.SystemExit -> report.copy(
-                                            capturedCrashes = emptyList(), nonfatalErrors = emptyList(), records = listOf(crash.record),
-                                        ).toShareText()
+                                        is CrashDiagnosticRecord.Captured -> DiagnosticRecordDetails(
+                                            "$recordedTitle\n${crash.record.text}",
+                                        )
+                                        is CrashDiagnosticRecord.SystemExit -> report.detailsFor(
+                                            crash.record, crash.record.environment.recordedHeader(recordedTitle, missingEnvironment),
+                                        )
                                     }
                                 }
                             }
@@ -338,11 +328,12 @@ internal fun DiagnosticsScreen(
                         if (exits.isEmpty()) {
                             item { DiagnosticsEmptyText(stringResource(R.string.diagnostics_no_process_exits)) }
                         }
-                        items(exits) { exit ->
-                            DiagnosticsRecordRow(stringResource(exit.reason.messageRes()), exit.timestampMillis,
+                        settingsItems(exits) { exit, shapes ->
+                            DiagnosticsRecordRow(shapes, stringResource(exit.reason.messageRes()), exit.timestampMillis,
                                 exit.description.orEmpty()) {
-                                selectedDetails = report.copy(capturedCrashes = emptyList(), nonfatalErrors = emptyList(),
-                                    records = listOf(exit)).toShareText()
+                                selectedDetails = report.detailsFor(
+                                    exit, "$currentTitle\n${report.currentEnvironment.reportText()}\n\n",
+                                )
                             }
                         }
                     }
@@ -352,54 +343,41 @@ internal fun DiagnosticsScreen(
     }
 }
 
-@Composable
-private fun DiagnosticsInfoRow(label: String, value: String, onClick: (() -> Unit)? = null) {
-    Row(Modifier.fillMaxWidth().then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-        .padding(16.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-        Text(label, Modifier.weight(0.35f), style = MaterialTheme.typography.bodyMedium)
-        if (onClick != null) {
-            Text(value, Modifier.weight(0.65f), style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.primary, textAlign = TextAlign.End,
-                maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-        } else {
-            SelectionContainer(Modifier.weight(0.65f)) {
-                Text(value, Modifier.fillMaxWidth(), style = MaterialTheme.typography.bodyMedium,
-                    color = hoshiSurfaces.muted, textAlign = TextAlign.End,
-                    maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-            }
+private fun DiagnosticRecordDetails.clipEntry(label: String): ClipEntry {
+    val clip = ClipData.newPlainText(label, copyText())
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        clip.description.extras = PersistableBundle().apply {
+            putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
         }
     }
+    return ClipEntry(clip)
 }
 
 @Composable
-private fun DiagnosticsNavigationRow(label: String, onClick: () -> Unit) {
-    ListItem(
+private fun DiagnosticsInfoRow(label: String, value: String) {
+    SettingsItem(
         headlineContent = { Text(label) },
-        trailingContent = { Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null) },
-        colors = ListItemDefaults.colors(containerColor = hoshiSurfaces.group),
-        modifier = Modifier.clickable(onClick = onClick),
+        supportingContent = { SelectionContainer { Text(value) } },
     )
 }
 
 @Composable
-private fun DiagnosticsRecordRow(title: String, timestampMillis: Long, summary: String, onClick: () -> Unit) {
+private fun DiagnosticsRecordRow(shapes: ListItemShapes, title: String, timestampMillis: Long, summary: String, onClick: () -> Unit) {
     val locale = LocalResources.current.configuration.locales.toLanguageTags()
     val time = remember(timestampMillis, locale) {
         DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.MEDIUM).format(Date(timestampMillis))
     }
-    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Text(time, style = MaterialTheme.typography.bodySmall, color = hoshiSurfaces.muted)
-            if (summary.isNotBlank()) {
-                Text(summary, style = MaterialTheme.typography.bodySmall, maxLines = 2,
-                    overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
+    SettingsItem(
+        shapes = shapes,
+        onClick = onClick,
+        headlineContent = { Text(title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+        supportingContent = {
+            Column {
+                Text(time)
+                if (summary.isNotBlank()) Text(summary, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
-        }
-        Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null)
-    }
-    HorizontalDivider(color = hoshiSurfaces.outline)
+        },
+    )
 }
 
 @Composable
