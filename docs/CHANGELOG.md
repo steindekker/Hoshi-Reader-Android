@@ -3,6 +3,23 @@
 What's new and fixed in Hoshi Reader Android.
 Release notes before v1.3.0 are in [CHANGELOG_ARCHIVE.md](CHANGELOG_ARCHIVE.md).
 
+## [v1.12.0] - 2026-12-16
+
+### Added
+
+- Synced with upstream: **Curl** and **Card** page turn animations across chapters in paginated reading, plus a paged illustration gallery with improved fullscreen zoom.
+- Shared adaptive **Anki** handlebar template and **TTS** rule editors with search and descriptions.
+- **Diagnostics**: copy complete records (including full saved stack traces and environment details).
+
+### Changed
+
+- Unified app bars, expandable search, and floating selection toolbar across Bookshelf and main tabs, while retaining settings routes and keeping tab content visible during imports.
+- Faster startup and tab navigation by reusing local library discovery results.
+
+### Fixed
+
+- Protect library imports and Drive/TTU sync during updates and book deletion.
+
 ## [v1.11.0] - 2026-12-08
 
 ### Added
