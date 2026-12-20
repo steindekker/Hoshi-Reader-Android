@@ -2,6 +2,9 @@ package moe.antimony.hoshi.features.audio
 
 import android.net.Uri
 import androidx.lifecycle.viewModelScope
+import hoshi.card.setup.SetupAsset
+import hoshi.card.setup.SetupAudioUpdateStatus
+import hoshi.card.setup.SetupFailure
 import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -129,6 +132,67 @@ class LocalAudioSettingsViewModelTest {
         }
     }
 
+    @Test
+    fun catalogUpdateCheckAndDownloadRefreshesDatabaseBinding() = runTest {
+        val updatedAsset = SetupAsset(file = "android.db", size = 4096L, sha256 = "newsha", version = "2026-12-20")
+        val updatedDb = LocalAudioDatabaseInfo(
+            displayName = "android.db",
+            sizeBytes = 4096L,
+            isExternal = false,
+            generation = "gen-2",
+            catalogVersion = "2026-12-20",
+            catalogSha256 = "newsha",
+        )
+        val actions = FakeActions(
+            selected = linkedDatabase.copy(isExternal = false, generation = "gen-1"),
+        ).apply {
+            catalogConfigured = true
+            updateStatus = SetupAudioUpdateStatus.UpdateAvailable(updatedAsset, installedVersionUnknown = true)
+            onInstallCatalog = { onProgress ->
+                onProgress(50, false)
+                onProgress(100, true)
+                selected = updatedDb
+                SetupAudioUpdateStatus.UpToDate(updatedAsset)
+            }
+        }
+        withViewModel(actions) { model ->
+            runCurrent()
+            model.checkForCatalogUpdate()
+            runCurrent()
+            val available = model.state.value.catalogUpdate
+            assertTrue(available is LocalAudioCatalogUpdateState.UpdateAvailable)
+            assertTrue((available as LocalAudioCatalogUpdateState.UpdateAvailable).installedVersionUnknown)
+
+            model.downloadCatalogUpdate()
+            runCurrent()
+            assertEquals(LocalAudioCatalogUpdateState.Updated, model.state.value.catalogUpdate)
+            assertEquals(SettingsLoadState.Loaded(updatedDb), model.state.value.database)
+        }
+    }
+
+    @Test
+    fun failedCatalogAudioDownloadPreservesExistingDatabaseAndReportsError() = runTest {
+        val asset = SetupAsset(file = "android.db", size = 4096L, sha256 = "newsha", version = "2026-12-20")
+        val existingDb = linkedDatabase.copy(isExternal = false, generation = "gen-1")
+        val actions = FakeActions(selected = existingDb).apply {
+            catalogConfigured = true
+            updateStatus = SetupAudioUpdateStatus.UpdateAvailable(asset, installedVersionUnknown = false)
+            onInstallCatalog = { throw SetupFailure(SetupFailure.Reason.Damaged) }
+        }
+        withViewModel(actions) { model ->
+            runCurrent()
+            model.checkForCatalogUpdate()
+            runCurrent()
+            model.downloadCatalogUpdate()
+            runCurrent()
+
+            val failed = model.state.value.catalogUpdate
+            assertTrue(failed is LocalAudioCatalogUpdateState.Failed)
+            assertEquals(UiText.Resource(R.string.audio_catalog_error_damaged), (failed as LocalAudioCatalogUpdateState.Failed).message)
+            assertEquals(SettingsLoadState.Loaded(existingDb), model.state.value.database)
+        }
+    }
+
     private suspend fun TestScope.withViewModel(
         actions: FakeActions,
         block: (LocalAudioSettingsViewModel) -> Unit,
@@ -143,11 +207,16 @@ class LocalAudioSettingsViewModelTest {
         }
     }
 
-    private class FakeActions(private var selected: LocalAudioDatabaseInfo? = linkedDatabase) : LocalAudioSettingsActions {
+    private class FakeActions(var selected: LocalAudioDatabaseInfo? = linkedDatabase) : LocalAudioSettingsActions {
+        var catalogConfigured: Boolean = false
+        var updateStatus: SetupAudioUpdateStatus = SetupAudioUpdateStatus.NotInCatalog
+        var onInstallCatalog: (((Int, Boolean) -> Unit) -> SetupAudioUpdateStatus)? = null
         var loadError: IOException? = null
         var deleteError: IOException? = null
         var retained = false
         var nextWrite: CompletableDeferred<LocalAudioSourceConfig>? = null
+
+        override val isCatalogConfigured: Boolean get() = catalogConfigured
 
         override suspend fun databaseInfo() = selected
 
@@ -181,6 +250,13 @@ class LocalAudioSettingsViewModelTest {
         override suspend fun deleteRetainedPrivateDatabase() {
             retained = false
         }
+
+        override suspend fun checkCatalogAudioUpdate(): SetupAudioUpdateStatus = updateStatus
+
+        override suspend fun installCatalogAudio(
+            asset: SetupAsset?,
+            onProgress: (percent: Int, installing: Boolean) -> Unit,
+        ): SetupAudioUpdateStatus = onInstallCatalog?.invoke(onProgress) ?: SetupAudioUpdateStatus.NotInCatalog
     }
 
     companion object {

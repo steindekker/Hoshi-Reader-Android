@@ -19,6 +19,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -262,6 +263,8 @@ fun AudioSettingsView(
                                         onSelect = { showImportOptions = true },
                                         onDelete = localAudio::deleteDatabase,
                                         onDeleteRetainedCopy = localAudio::deleteRetainedPrivateDatabase,
+                                        onCheckCatalogUpdate = localAudio::checkForCatalogUpdate,
+                                        onDownloadCatalogUpdate = localAudio::downloadCatalogUpdate,
                                     )
                                 }
                             }
@@ -354,18 +357,23 @@ internal fun LocalAudioDatabaseSettings(
     onSelect: () -> Unit,
     onDelete: () -> Unit,
     onDeleteRetainedCopy: () -> Unit,
+    onCheckCatalogUpdate: () -> Unit = {},
+    onDownloadCatalogUpdate: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val availableDatabase = database?.takeUnless { it.isExternal && state.readError != null }
     if (availableDatabase != null) {
+        val formattedSize = Formatter.formatFileSize(context, availableDatabase.sizeBytes)
+        val versionLabel = availableDatabase.catalogVersion?.takeIf { it.isNotBlank() && it.length <= 24 }
         SettingsItem(
             headlineContent = { Text(availableDatabase.displayName) },
             supportingContent = {
                 Text(
-                    stringResource(
-                        if (availableDatabase.isExternal) R.string.audio_linked_database_size else R.string.audio_private_database_size,
-                        Formatter.formatFileSize(context, availableDatabase.sizeBytes),
-                    ),
+                    when {
+                        availableDatabase.isExternal -> stringResource(R.string.audio_linked_database_size, formattedSize)
+                        versionLabel != null -> stringResource(R.string.audio_private_database_size_version, formattedSize, versionLabel)
+                        else -> stringResource(R.string.audio_private_database_size, formattedSize)
+                    },
                 )
             },
             trailingContent = {
@@ -390,6 +398,13 @@ internal fun LocalAudioDatabaseSettings(
             onClick = onSelect,
         )
     }
+    if (state.catalogConfigured) {
+        LocalAudioCatalogUpdateRow(
+            state = state,
+            onCheck = onCheckCatalogUpdate,
+            onDownload = onDownloadCatalogUpdate,
+        )
+    }
     listOfNotNull(state.readError, state.source.errorMessage).forEach { error ->
         AudioSettingsError(error)
     }
@@ -407,6 +422,87 @@ internal fun LocalAudioDatabaseSettings(
             },
         )
     }
+}
+
+@Composable
+private fun LocalAudioCatalogUpdateRow(
+    state: LocalAudioSettingsState,
+    onCheck: () -> Unit,
+    onDownload: () -> Unit,
+) {
+    val context = LocalContext.current
+    val update = state.catalogUpdate
+    val statusText: String? = when (update) {
+        LocalAudioCatalogUpdateState.Idle -> null
+        LocalAudioCatalogUpdateState.Checking -> stringResource(R.string.audio_catalog_checking)
+        LocalAudioCatalogUpdateState.NotInCatalog -> stringResource(R.string.audio_catalog_not_available)
+        is LocalAudioCatalogUpdateState.UpToDate -> stringResource(R.string.audio_catalog_up_to_date)
+        is LocalAudioCatalogUpdateState.UpdateAvailable -> {
+            val sizeText = Formatter.formatFileSize(context, update.asset.size)
+            when {
+                update.isFirstInstall -> stringResource(R.string.audio_catalog_download_available, sizeText)
+                update.installedVersionUnknown -> stringResource(R.string.audio_catalog_update_available_unknown_version, sizeText)
+                else -> stringResource(R.string.audio_catalog_update_available, sizeText)
+            }
+        }
+        is LocalAudioCatalogUpdateState.Downloading -> if (update.installing) {
+            stringResource(R.string.audio_catalog_installing)
+        } else {
+            stringResource(R.string.audio_catalog_downloading, update.percent)
+        }
+        LocalAudioCatalogUpdateState.Updated -> stringResource(R.string.audio_catalog_updated)
+        is LocalAudioCatalogUpdateState.Failed -> update.message.asString()
+    }
+
+    SettingsItem(
+        headlineContent = { Text(stringResource(R.string.audio_catalog_update_title)) },
+        supportingContent = if (statusText != null || update is LocalAudioCatalogUpdateState.Downloading) {
+            {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (statusText != null) {
+                        Text(
+                            text = statusText,
+                            color = if (update is LocalAudioCatalogUpdateState.Failed) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        )
+                    }
+                    if (update is LocalAudioCatalogUpdateState.Downloading) {
+                        if (update.installing) {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        } else {
+                            LinearProgressIndicator(
+                                progress = { (update.percent / 100f).coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            null
+        },
+        trailingContent = {
+            when (update) {
+                is LocalAudioCatalogUpdateState.UpdateAvailable -> {
+                    TextButton(onClick = onDownload, enabled = !state.isBusy) {
+                        Text(
+                            stringResource(
+                                if (update.isFirstInstall) R.string.action_download else R.string.action_update,
+                            ),
+                        )
+                    }
+                }
+                else -> {
+                    TextButton(onClick = onCheck, enabled = !state.isBusy) {
+                        Text(stringResource(R.string.audio_catalog_check_update))
+                    }
+                }
+            }
+        },
+    )
 }
 
 @Composable

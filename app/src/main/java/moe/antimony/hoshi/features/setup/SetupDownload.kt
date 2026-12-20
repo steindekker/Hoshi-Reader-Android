@@ -1,10 +1,13 @@
 package moe.antimony.hoshi.features.setup
 
 import hoshi.card.setup.HoshiCardInstallStep
+import hoshi.card.setup.InstalledAudioIdentity
 import hoshi.card.setup.SetupAsset
 import hoshi.card.setup.SetupAudioServer
+import hoshi.card.setup.SetupAudioUpdateStatus
 import hoshi.card.setup.SetupCatalogClient
 import hoshi.card.setup.SetupManifest
+import hoshi.card.setup.checkSetupAudioUpdate
 import hoshi.card.setup.downloadVerified
 import hoshi.card.setup.rethrowAsSetupFailure
 import java.io.File
@@ -81,8 +84,8 @@ internal class SetupDownload(
         onProgress: (HoshiCardInstallStep, Int) -> Unit,
     ) -> Unit,
     private val addAudioServer: (SetupAudioServer) -> Unit,
-    private val audioInstalled: () -> Boolean,
-    private val installAudio: (File) -> Unit,
+    private val installedAudio: () -> InstalledAudioIdentity?,
+    private val installAudio: (File, SetupAsset) -> Unit,
     private val enableAudio: () -> Unit,
     private val applyAnki: () -> Unit,
     private val markComplete: () -> Unit,
@@ -118,18 +121,41 @@ internal class SetupDownload(
         markComplete()
     }
 
-    /** Downloads and enables the offline word-audio database; a no-op when the catalog has none. */
+    /** Compares the installed offline audio database against `setup.json`. */
+    fun checkAudioUpdate(): SetupAudioUpdateStatus =
+        checkSetupAudioUpdate(installedAudio(), peek().audio)
+
+    /** Downloads and enables the offline word-audio database; a no-op when already installed or absent from the catalog. */
     fun downloadAudio(onProgress: (SetupProgress) -> Unit) {
         val manifest = peek()
         val audio = manifest.audio ?: return
-        if (!audioInstalled()) {
-            val label = UiText.Resource(R.string.setup_offline_audio_title)
-            val file = download(URL(catalogUrl), audio, onProgress, label)
-            onProgress(SetupProgress(label, importing = true))
-            installAudio(file)
-            file.delete()
+        if (installedAudio() == null) {
+            installAudioAsset(audio, onProgress)
         }
         enableAudio()
+    }
+
+    /**
+     * Downloads and atomically installs (or replaces) the offline word-audio database from the
+     * setup catalog. Leaves any existing database untouched if the download or verification fails.
+     */
+    fun installOrUpdateAudio(
+        asset: SetupAsset? = null,
+        onProgress: (SetupProgress) -> Unit,
+    ): SetupAudioUpdateStatus {
+        val target = asset ?: peek().audio ?: return SetupAudioUpdateStatus.NotInCatalog
+        installAudioAsset(target, onProgress)
+        enableAudio()
+        return SetupAudioUpdateStatus.UpToDate(target)
+    }
+
+    private fun installAudioAsset(audio: SetupAsset, onProgress: (SetupProgress) -> Unit) {
+        val label = UiText.Resource(R.string.setup_offline_audio_title)
+        val file = download(URL(catalogUrl), audio, onProgress, label)
+        onProgress(SetupProgress(label, importing = true))
+        installAudio(file, audio)
+        file.delete()
+        File(file.parentFile, "${file.name}.version").delete()
     }
 
     private fun download(base: URL, asset: SetupAsset, onProgress: (SetupProgress) -> Unit, label: UiText): File {

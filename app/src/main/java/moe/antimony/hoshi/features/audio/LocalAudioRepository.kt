@@ -31,6 +31,8 @@ data class LocalAudioDatabaseInfo(
     val sizeBytes: Long,
     val isExternal: Boolean,
     val generation: String,
+    val catalogVersion: String? = null,
+    val catalogSha256: String? = null,
 )
 
 /** Owns both import modes and the single reusable read-only database session. */
@@ -78,7 +80,11 @@ class LocalAudioRepository internal constructor(
     }
 
     /** Moves a verified download into place, publishes its binding and refreshes sources. */
-    suspend fun installDownloadedDatabase(source: File): Long = locked {
+    suspend fun installDownloadedDatabase(
+        source: File,
+        catalogVersion: String? = null,
+        catalogSha256: String? = null,
+    ): Long = locked {
         val old = readState()
         val generation = UUID.randomUUID().toString()
         val directory = filesDir.resolve("Audio").also { it.mkdirs() }
@@ -89,14 +95,19 @@ class LocalAudioRepository internal constructor(
             moveLocalAudioFile(source, staging)
             val binding = access.openPrivate(staging).use { database ->
                 val sources = database.querySources()
+                val sourceConfig = old.active?.sources?.takeIf { it.sourceOrder.isNotEmpty() }
+                    ?.repair(sources.keys)
+                    ?: LocalAudioSourceConfig.defaultFor(sources.keys)
                 LocalAudioBinding(
                     generation = generation,
                     displayName = "android.db",
                     sizeBytes = database.sizeBytes,
                     privateFileName = destination.name,
                     fingerprint = database.fingerprint,
-                    sources = LocalAudioSourceConfig.defaultFor(sources.keys),
+                    sources = sourceConfig,
                     sourcesWithoutReadings = sources.filterValues { !it }.keys,
+                    catalogVersion = catalogVersion?.takeIf { it.isNotBlank() },
+                    catalogSha256 = catalogSha256?.takeIf { it.isNotBlank() },
                 )
             }
             currentCoroutineContext().ensureActive()

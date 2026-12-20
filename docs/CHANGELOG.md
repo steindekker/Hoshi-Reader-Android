@@ -3,6 +3,13 @@
 What's new and fixed in Hoshi Reader Android.
 Release notes before v1.3.0 are in [CHANGELOG_ARCHIVE.md](CHANGELOG_ARCHIVE.md).
 
+## [v1.13.0] - 2026-12-20
+
+### Added
+
+- **Offline word audio updates**: check the setup catalog for newer `android.db` builds and update atomically in place from **Settings → Audio**, preserving custom source priority and disabled sources.
+- **kuma3 Anki support**: detect and connect `kuma3` automatically during first-run setup when installed alongside or instead of AnkiDroid.
+
 ## [v1.12.0] - 2026-12-16
 
 ### Added

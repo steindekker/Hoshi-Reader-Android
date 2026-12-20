@@ -5,6 +5,9 @@ import androidx.annotation.StringRes
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import hoshi.card.setup.SetupAsset
+import hoshi.card.setup.SetupAudioUpdateStatus
+import hoshi.card.setup.SetupFailure
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -14,9 +17,28 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import moe.antimony.hoshi.R
 import moe.antimony.hoshi.features.settings.SettingsLoadState
+import moe.antimony.hoshi.features.setup.SetupRepository
 import moe.antimony.hoshi.importing.UnsupportedImportFileTypeException
 import moe.antimony.hoshi.ui.UiText
 import moe.antimony.hoshi.ui.withErrorDetails
+
+internal sealed interface LocalAudioCatalogUpdateState {
+    data object Idle : LocalAudioCatalogUpdateState
+    data object Checking : LocalAudioCatalogUpdateState
+    data object NotInCatalog : LocalAudioCatalogUpdateState
+    data class UpToDate(val asset: SetupAsset) : LocalAudioCatalogUpdateState
+    data class UpdateAvailable(
+        val asset: SetupAsset,
+        val isFirstInstall: Boolean,
+        val installedVersionUnknown: Boolean,
+    ) : LocalAudioCatalogUpdateState
+    data class Downloading(val percent: Int, val installing: Boolean = false) : LocalAudioCatalogUpdateState
+    data object Updated : LocalAudioCatalogUpdateState
+    data class Failed(val message: UiText) : LocalAudioCatalogUpdateState
+
+    val isBusy: Boolean
+        get() = this is Checking || this is Downloading
+}
 
 internal data class LocalAudioSettingsState(
     val database: SettingsLoadState<LocalAudioDatabaseInfo?> = SettingsLoadState.Loading,
@@ -28,8 +50,10 @@ internal data class LocalAudioSettingsState(
     val copyProgress: LocalAudioImportProgress? = null,
     val readError: UiText? = null,
     val operationError: UiText? = null,
+    val catalogConfigured: Boolean = false,
+    val catalogUpdate: LocalAudioCatalogUpdateState = LocalAudioCatalogUpdateState.Idle,
 ) {
-    val isBusy: Boolean get() = isRefreshing || isMutating
+    val isBusy: Boolean get() = isRefreshing || isMutating || catalogUpdate.isBusy
     val databaseInfo: LocalAudioDatabaseInfo?
         get() = (database as? SettingsLoadState.Loaded)?.value
 }
@@ -38,9 +62,14 @@ internal data class LocalAudioSettingsState(
 internal class LocalAudioSettingsViewModel internal constructor(
     private val actions: LocalAudioSettingsActions,
 ) : ViewModel() {
-    @Inject constructor(repository: LocalAudioRepository) : this(RepositorySettingsActions(repository))
+    @Inject constructor(
+        repository: LocalAudioRepository,
+        setupRepository: SetupRepository,
+    ) : this(RepositorySettingsActions(repository, setupRepository))
 
-    private val mutableState = MutableStateFlow(LocalAudioSettingsState())
+    private val mutableState = MutableStateFlow(
+        LocalAudioSettingsState(catalogConfigured = actions.isCatalogConfigured),
+    )
     val state = mutableState.asStateFlow()
     private var refreshJob: Job? = null
 
@@ -117,6 +146,91 @@ internal class LocalAudioSettingsViewModel internal constructor(
     fun setSourceEnabled(source: String, enabled: Boolean) {
         if (state.value.source.config?.sourceOrder?.contains(source) != true) return
         saveSources { actions.updateSourceEnabled(source, enabled) }
+    }
+
+    fun checkForCatalogUpdate() {
+        if (!actions.isCatalogConfigured || state.value.isBusy) return
+        mutableState.update {
+            it.copy(
+                catalogUpdate = LocalAudioCatalogUpdateState.Checking,
+                operationError = null,
+            )
+        }
+        viewModelScope.launch {
+            try {
+                refreshJob?.join()
+                val next = when (val status = actions.checkCatalogAudioUpdate()) {
+                    SetupAudioUpdateStatus.NotInCatalog -> LocalAudioCatalogUpdateState.NotInCatalog
+                    is SetupAudioUpdateStatus.UpToDate -> LocalAudioCatalogUpdateState.UpToDate(status.asset)
+                    is SetupAudioUpdateStatus.NotInstalled -> LocalAudioCatalogUpdateState.UpdateAvailable(
+                        asset = status.asset,
+                        isFirstInstall = true,
+                        installedVersionUnknown = false,
+                    )
+                    is SetupAudioUpdateStatus.UpdateAvailable -> LocalAudioCatalogUpdateState.UpdateAvailable(
+                        asset = status.asset,
+                        isFirstInstall = false,
+                        installedVersionUnknown = status.installedVersionUnknown,
+                    )
+                }
+                mutableState.update { it.copy(catalogUpdate = next) }
+            } catch (cancelled: CancellationException) {
+                mutableState.update { it.copy(catalogUpdate = LocalAudioCatalogUpdateState.Idle) }
+                throw cancelled
+            } catch (error: Exception) {
+                mutableState.update { it.copy(catalogUpdate = LocalAudioCatalogUpdateState.Failed(catalogErrorText(error))) }
+            }
+        }
+    }
+
+    fun downloadCatalogUpdate() {
+        if (!actions.isCatalogConfigured || state.value.isBusy) return
+        val asset = (state.value.catalogUpdate as? LocalAudioCatalogUpdateState.UpdateAvailable)?.asset
+        mutableState.update {
+            it.copy(
+                catalogUpdate = LocalAudioCatalogUpdateState.Downloading(percent = 0, installing = false),
+                operationError = null,
+            )
+        }
+        viewModelScope.launch {
+            try {
+                refreshJob?.join()
+                var lastPercent = -1
+                var lastInstalling = false
+                val status = actions.installCatalogAudio(asset) { percent, installing ->
+                    if (percent != lastPercent || installing != lastInstalling) {
+                        lastPercent = percent
+                        lastInstalling = installing
+                        mutableState.update {
+                            it.copy(
+                                catalogUpdate = LocalAudioCatalogUpdateState.Downloading(
+                                    percent = percent.coerceIn(0, 100),
+                                    installing = installing,
+                                ),
+                            )
+                        }
+                    }
+                }
+                if (status is SetupAudioUpdateStatus.NotInCatalog) {
+                    mutableState.update { it.copy(catalogUpdate = LocalAudioCatalogUpdateState.NotInCatalog) }
+                } else {
+                    loadDatabase()
+                    mutableState.update { it.copy(catalogUpdate = LocalAudioCatalogUpdateState.Updated) }
+                }
+            } catch (cancelled: CancellationException) {
+                mutableState.update { it.copy(catalogUpdate = LocalAudioCatalogUpdateState.Idle) }
+                throw cancelled
+            } catch (error: Exception) {
+                mutableState.update { it.copy(catalogUpdate = LocalAudioCatalogUpdateState.Failed(catalogErrorText(error))) }
+            }
+        }
+    }
+
+    private fun catalogErrorText(error: Exception): UiText = when ((error as? SetupFailure)?.reason) {
+        SetupFailure.Reason.Unreachable -> UiText.Resource(R.string.audio_catalog_error_unreachable)
+        SetupFailure.Reason.Damaged -> UiText.Resource(R.string.audio_catalog_error_damaged)
+        SetupFailure.Reason.Format -> UiText.Resource(R.string.audio_catalog_error_format)
+        null -> UiText.Resource(R.string.audio_catalog_error_generic).withErrorDetails(error)
     }
 
     private fun saveSources(
@@ -214,6 +328,7 @@ internal class LocalAudioSettingsViewModel internal constructor(
 }
 
 internal interface LocalAudioSettingsActions {
+    val isCatalogConfigured: Boolean get() = false
     suspend fun databaseInfo(): LocalAudioDatabaseInfo?
     suspend fun ensureSourceConfig(): LocalAudioSourceConfig
     suspend fun importDatabase(
@@ -226,9 +341,18 @@ internal interface LocalAudioSettingsActions {
     suspend fun updateSourceEnabled(source: String, enabled: Boolean): LocalAudioSourceConfig
     suspend fun hasRetainedPrivateDatabase(): Boolean
     suspend fun deleteRetainedPrivateDatabase()
+    suspend fun checkCatalogAudioUpdate(): SetupAudioUpdateStatus = SetupAudioUpdateStatus.NotInCatalog
+    suspend fun installCatalogAudio(
+        asset: SetupAsset?,
+        onProgress: (percent: Int, installing: Boolean) -> Unit,
+    ): SetupAudioUpdateStatus = SetupAudioUpdateStatus.NotInCatalog
 }
 
-private class RepositorySettingsActions(private val repository: LocalAudioRepository) : LocalAudioSettingsActions {
+private class RepositorySettingsActions(
+    private val repository: LocalAudioRepository,
+    private val setupRepository: SetupRepository,
+) : LocalAudioSettingsActions {
+    override val isCatalogConfigured: Boolean get() = setupRepository.isCatalogConfigured
     override suspend fun databaseInfo() = repository.databaseInfo()
     override suspend fun ensureSourceConfig() = repository.ensureSourceConfig()
     override suspend fun importDatabase(
@@ -242,6 +366,13 @@ private class RepositorySettingsActions(private val repository: LocalAudioReposi
     override suspend fun updateSourceEnabled(source: String, enabled: Boolean) = repository.updateSourceEnabled(source, enabled)
     override suspend fun hasRetainedPrivateDatabase() = repository.hasRetainedPrivateDatabase()
     override suspend fun deleteRetainedPrivateDatabase() = repository.deleteRetainedPrivateDatabase()
+    override suspend fun checkCatalogAudioUpdate(): SetupAudioUpdateStatus = setupRepository.checkAudioUpdate()
+    override suspend fun installCatalogAudio(
+        asset: SetupAsset?,
+        onProgress: (percent: Int, installing: Boolean) -> Unit,
+    ): SetupAudioUpdateStatus = setupRepository.installOrUpdateAudio(asset) { progress ->
+        onProgress(progress.percent ?: if (progress.importing) 100 else 0, progress.importing)
+    }
 }
 
 private const val ProgressUpdateBytes = 64L * 1024L * 1024L

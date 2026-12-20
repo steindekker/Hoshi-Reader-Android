@@ -2,7 +2,10 @@ package moe.antimony.hoshi.features.setup
 
 import com.sun.net.httpserver.HttpServer
 import hoshi.card.setup.HoshiCardInstallStep
+import hoshi.card.setup.InstalledAudioIdentity
+import hoshi.card.setup.SetupAsset
 import hoshi.card.setup.SetupAudioServer
+import hoshi.card.setup.SetupAudioUpdateStatus
 import hoshi.card.setup.SetupFailure
 import java.io.File
 import java.net.HttpURLConnection
@@ -86,9 +89,94 @@ class SetupDownloadTest {
             harness.download.downloadAudio {}
             assertTrue(harness.requests.contains("android.db"))
             assertArrayEquals("audio".toByteArray(), harness.installedAudio)
+            assertEquals("audio-v2", harness.installedAudioAsset?.installVersion)
             assertTrue(harness.audioEnabled)
         } finally {
             harness.close()
+        }
+    }
+
+    @Test
+    fun checkAudioUpdateDetectsUpToDateNewerAndLegacyUnknownVersion() {
+        val fresh = harness(installedAudioIdentity = null)
+        try {
+            assertTrue(fresh.download.checkAudioUpdate() is SetupAudioUpdateStatus.NotInstalled)
+        } finally {
+            fresh.close()
+        }
+
+        val audioSha = sha256("audio".toByteArray())
+        val upToDate = harness(
+            installedAudioIdentity = InstalledAudioIdentity(
+                version = "audio-v2",
+                sha256 = audioSha,
+                sizeBytes = 5L,
+            ),
+        )
+        try {
+            assertTrue(upToDate.download.checkAudioUpdate() is SetupAudioUpdateStatus.UpToDate)
+        } finally {
+            upToDate.close()
+        }
+
+        val outdated = harness(
+            installedAudioIdentity = InstalledAudioIdentity(
+                version = "audio-v1",
+                sha256 = "0000",
+                sizeBytes = 5L,
+            ),
+        )
+        try {
+            val status = outdated.download.checkAudioUpdate()
+            assertTrue(status is SetupAudioUpdateStatus.UpdateAvailable)
+            assertFalse((status as SetupAudioUpdateStatus.UpdateAvailable).installedVersionUnknown)
+        } finally {
+            outdated.close()
+        }
+
+        val legacy = harness(
+            installedAudioIdentity = InstalledAudioIdentity(
+                version = null,
+                sha256 = null,
+                sizeBytes = 999L,
+            ),
+        )
+        try {
+            val status = legacy.download.checkAudioUpdate()
+            assertTrue(status is SetupAudioUpdateStatus.UpdateAvailable)
+            assertTrue((status as SetupAudioUpdateStatus.UpdateAvailable).installedVersionUnknown)
+        } finally {
+            legacy.close()
+        }
+    }
+
+    @Test
+    fun installOrUpdateAudioReplacesOnSuccessAndPreservesExistingOnDamagedDownload() {
+        val damaged = harness(
+            corrupt = "android.db",
+            installedAudioIdentity = InstalledAudioIdentity(version = "audio-v1", sha256 = "old", sizeBytes = 99L),
+        )
+        try {
+            val error = runCatching { damaged.download.installOrUpdateAudio {} }.exceptionOrNull()
+            assertTrue(error is SetupFailure)
+            assertEquals(SetupFailure.Reason.Damaged, (error as SetupFailure).reason)
+            assertEquals(null, damaged.installedAudio)
+            assertFalse(damaged.audioEnabled)
+        } finally {
+            damaged.close()
+        }
+
+        val valid = harness(
+            installedAudioIdentity = InstalledAudioIdentity(version = "audio-v1", sha256 = "old", sizeBytes = 99L),
+        )
+        try {
+            val status = valid.download.installOrUpdateAudio {}
+            assertTrue(status is SetupAudioUpdateStatus.UpToDate)
+            assertArrayEquals("audio".toByteArray(), valid.installedAudio)
+            assertEquals("audio-v2", valid.installedAudioAsset?.installVersion)
+            assertTrue(valid.audioEnabled)
+        } finally {
+            valid.close()
         }
     }
 
@@ -140,6 +228,7 @@ class SetupDownloadTest {
         corrupt: String? = null,
         installedTitles: Set<String> = emptySet(),
         packFails: Boolean = false,
+        installedAudioIdentity: InstalledAudioIdentity? = null,
     ): Harness {
         val dictionary = "sankoku".toByteArray()
         val accent = "accent".toByteArray()
@@ -155,7 +244,7 @@ class SetupDownloadTest {
             {"format":1,"extra":1,"dictionaries":[${asset("sankoku8.zip", dictionary, "sankoku8", title = "三省堂国語辞典　第八版")}],
             "sentence":{"format":1,"accent":${asset("jrp-accent.sqlite", accent, version = "acc-1")},
             "dictionary":${asset("sudachi-system.dic", sentenceDictionary, version = "dic-1")}},
-            "audio":${asset("android.db", audio)},
+            "audio":${asset("android.db", audio, version = "audio-v2")},
             "pack":"pack.json",
             "audioServer":{"name":"Box","url":"https://audio.example/?term={term}&reading={reading}"}}
         """.trimIndent()
@@ -178,6 +267,7 @@ class SetupDownloadTest {
         server.start()
         val workDir = Files.createTempDirectory("setup-work").toFile()
         val installedAudio = mutableListOf<ByteArray>()
+        var installedAudioAsset: SetupAsset? = null
         var audioEnabled = false
         var ankiApplied = false
         var completed = false
@@ -202,8 +292,11 @@ class SetupDownloadTest {
                 if (packFails) throw SetupFailure(SetupFailure.Reason.Damaged)
             },
             addAudioServer = { audioServer = it },
-            audioInstalled = { false },
-            installAudio = { file -> installedAudio += file.readBytes() },
+            installedAudio = { installedAudioIdentity },
+            installAudio = { file, asset ->
+                installedAudio += file.readBytes()
+                installedAudioAsset = asset
+            },
             enableAudio = { audioEnabled = true },
             applyAnki = { ankiApplied = true },
             markComplete = { completed = true },
@@ -218,6 +311,7 @@ class SetupDownloadTest {
             requests = requests,
             imported = imported,
             installedAudioBox = installedAudio,
+            installedAudioAssetBox = { installedAudioAsset },
             audioEnabledBox = { audioEnabled },
             ankiAppliedBox = { ankiApplied },
             completedBox = { completed },
@@ -234,12 +328,14 @@ class SetupDownloadTest {
         val requests: List<String>,
         val imported: List<String>,
         private val installedAudioBox: List<ByteArray>,
+        private val installedAudioAssetBox: () -> SetupAsset?,
         private val audioEnabledBox: () -> Boolean,
         private val ankiAppliedBox: () -> Boolean,
         private val completedBox: () -> Boolean,
         private val directories: List<File>,
     ) : AutoCloseable {
         val installedAudio: ByteArray? get() = installedAudioBox.singleOrNull()
+        val installedAudioAsset: SetupAsset? get() = installedAudioAssetBox()
         val audioServer: SetupAudioServer? get() = audioServerBox()
         val audioEnabled: Boolean get() = audioEnabledBox()
         val ankiApplied: Boolean get() = ankiAppliedBox()

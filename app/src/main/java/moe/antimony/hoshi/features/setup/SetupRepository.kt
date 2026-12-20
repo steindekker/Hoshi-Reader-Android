@@ -9,6 +9,9 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import hoshi.card.jrp.JrpSentenceModel
 import hoshi.card.pack.EnrichmentPack
 import hoshi.card.setup.HoshiCardInstaller
+import hoshi.card.setup.InstalledAudioIdentity
+import hoshi.card.setup.SetupAsset
+import hoshi.card.setup.SetupAudioUpdateStatus
 import hoshi.card.setup.SetupManifest
 import java.io.File
 import javax.inject.Inject
@@ -57,6 +60,8 @@ internal class SetupRepository @Inject constructor(
 ) {
     val completed: Flow<Boolean> = context.setupDataStore.data.map { (it[SetupVersionKey] ?: 0) >= SetupVersion }
 
+    val isCatalogConfigured: Boolean = SetupCatalogConfig.DefaultUrl.isNotBlank()
+
     private val connections = hoshiSetupConnections()
     private val cardData = HoshiCardInstaller(sentenceModel, enrichPack, connections::open)
 
@@ -76,8 +81,29 @@ internal class SetupRepository @Inject constructor(
             runBlocking { cardData.install(catalogUrl, manifest, onProgress) }
         },
         addAudioServer = { server -> runBlocking { audioSettings.update { it.withFallbackAudioServer(server) } } },
-        audioInstalled = { runBlocking { localAudio.canOpenDatabase() } },
-        installAudio = { file -> runBlocking { localAudio.installDownloadedDatabase(file) } },
+        installedAudio = {
+            runBlocking {
+                val info = localAudio.databaseInfo()
+                if (info != null && localAudio.canOpenDatabase()) {
+                    InstalledAudioIdentity(
+                        version = info.catalogVersion,
+                        sha256 = info.catalogSha256,
+                        sizeBytes = info.sizeBytes,
+                    )
+                } else {
+                    null
+                }
+            }
+        },
+        installAudio = { file, asset ->
+            runBlocking {
+                localAudio.installDownloadedDatabase(
+                    source = file,
+                    catalogVersion = asset.installVersion,
+                    catalogSha256 = asset.sha256,
+                )
+            }
+        },
         enableAudio = { runBlocking { audioSettings.update { it.withLocalAudioEnabled(true) } } },
         applyAnki = { runBlocking { ankiSettings.update { it.withSeamlessFormatIfUnmapped() } } },
         markComplete = {
@@ -99,4 +125,13 @@ internal class SetupRepository @Inject constructor(
 
     suspend fun downloadAudio(onProgress: (SetupProgress) -> Unit) =
         withContext(ioDispatcher) { download.downloadAudio(onProgress) }
+
+    suspend fun checkAudioUpdate(): SetupAudioUpdateStatus =
+        withContext(ioDispatcher) { download.checkAudioUpdate() }
+
+    suspend fun installOrUpdateAudio(
+        asset: SetupAsset? = null,
+        onProgress: (SetupProgress) -> Unit,
+    ): SetupAudioUpdateStatus =
+        withContext(ioDispatcher) { download.installOrUpdateAudio(asset, onProgress) }
 }

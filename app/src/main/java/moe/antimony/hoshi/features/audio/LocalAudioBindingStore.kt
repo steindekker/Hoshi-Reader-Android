@@ -21,8 +21,17 @@ internal data class LocalAudioBinding(
     val ownsGrant: Boolean = false,
     val sources: LocalAudioSourceConfig = LocalAudioSourceConfig(),
     val sourcesWithoutReadings: Set<String>? = null,
+    val catalogVersion: String? = null,
+    val catalogSha256: String? = null,
 ) {
-    fun info() = LocalAudioDatabaseInfo(displayName, sizeBytes, uri != null, generation)
+    fun info() = LocalAudioDatabaseInfo(
+        displayName = displayName,
+        sizeBytes = sizeBytes,
+        isExternal = uri != null,
+        generation = generation,
+        catalogVersion = catalogVersion,
+        catalogSha256 = catalogSha256,
+    )
 }
 
 @Serializable

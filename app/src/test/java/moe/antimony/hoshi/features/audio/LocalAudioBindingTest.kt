@@ -116,6 +116,37 @@ class LocalAudioBindingTest {
         assertEquals(1, f.access.sourceQueries)
     }
 
+    @Test fun installDownloadedDatabaseTracksCatalogIdentityAndPreservesSourceOrder() = runBlocking {
+        val f = Fixture()
+        f.access.entries = listOf(
+            LocalAudioEntry("nhk16", "一重", "ひとえ", "nhk.mp3"),
+            LocalAudioEntry("forvo", "一重", null, "forvo.mp3"),
+        )
+        val firstFile = Files.createTempFile(f.root.toPath(), "dl1", ".db").toFile().apply { writeText("first") }
+        f.repository.installDownloadedDatabase(firstFile, catalogVersion = "v1", catalogSha256 = "sha1")
+        val firstInfo = f.repository.databaseInfo()!!
+        assertEquals("v1", firstInfo.catalogVersion)
+        assertEquals("sha1", firstInfo.catalogSha256)
+        f.repository.updateSourceOrder(firstInfo.generation, listOf("nhk16", "forvo"), listOf("forvo", "nhk16"))
+
+        // Invalid replacement leaves existing DB and identity untouched.
+        val badFile = Files.createTempFile(f.root.toPath(), "dl-bad", ".db").toFile().apply { writeText("invalid") }
+        assertTrue(runCatching { f.repository.installDownloadedDatabase(badFile, "v2", "sha2") }.isFailure)
+        assertEquals(firstInfo, f.repository.databaseInfo())
+        assertEquals("first", f.repository.loadAudio(LocalAudioFile("nhk16", "clip.mp3"))!!.decodeToString())
+
+        // Valid replacement updates identity, switches active bytes, and keeps custom source order.
+        val secondFile = Files.createTempFile(f.root.toPath(), "dl2", ".db").toFile().apply { writeText("second") }
+        f.repository.installDownloadedDatabase(secondFile, catalogVersion = "v2", catalogSha256 = "sha2")
+        val restarted = f.restarted()
+        val secondInfo = restarted.databaseInfo()!!
+        assertEquals("v2", secondInfo.catalogVersion)
+        assertEquals("sha2", secondInfo.catalogSha256)
+        assertNotEquals(firstInfo.generation, secondInfo.generation)
+        assertEquals(listOf("forvo", "nhk16"), restarted.ensureSourceConfig().sourceOrder)
+        assertEquals("second", restarted.loadAudio(LocalAudioFile("nhk16", "clip.mp3"))!!.decodeToString())
+    }
+
     @Test fun capitalizedTermsRetryWithTheEntireTermLowercased() = runBlocking {
         val f = Fixture()
         val hello = LocalAudioEntry("nhk16", "hello", null, "hello.mp3")
