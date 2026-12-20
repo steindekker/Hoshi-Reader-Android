@@ -60,11 +60,9 @@ import moe.antimony.hoshi.ui.HoshiButton
 import moe.antimony.hoshi.ui.asString
 import moe.antimony.hoshi.ui.theme.hoshiSurfaces
 
-private const val AnkiDroidPermission = "com.ichi2.anki.permission.READ_WRITE_DATABASE"
-
 /**
  * Full-screen first-run setup: what the download brings, the offline-audio choice and the
- * AnkiDroid connection. Asks for AnkiDroid access (and, for offline audio, notifications)
+ * AnkiDroid connection. Asks for AnkiDroid/kuma3 access (and, for offline audio, notifications)
  * before the download starts, so cards land in the right note type without a manual fetch.
  */
 @Composable
@@ -72,7 +70,8 @@ internal fun SetupWelcomeScreen(viewModel: SetupViewModel = hiltViewModel()) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     if (!state.visible) return
     val context = LocalContext.current
-    val start = { viewModel.start(context.isGranted(AnkiDroidPermission)) }
+    val ankiPermission = state.ankiClient?.readWritePermission
+    val start = { viewModel.start(ankiPermission != null && context.isGranted(ankiPermission)) }
     val notificationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         start()
     }
@@ -91,8 +90,8 @@ internal fun SetupWelcomeScreen(viewModel: SetupViewModel = hiltViewModel()) {
         requestNotificationsThenStart()
     }
     val begin = {
-        if (state.ankiDroidInstalled && !context.isGranted(AnkiDroidPermission)) {
-            ankiLauncher.launch(AnkiDroidPermission)
+        if (ankiPermission != null && !context.isGranted(ankiPermission)) {
+            ankiLauncher.launch(ankiPermission)
         } else {
             requestNotificationsThenStart()
         }

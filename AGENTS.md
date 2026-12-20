@@ -15,6 +15,7 @@ When priorities conflict, the higher one wins. First-run setup must stay seamles
 - **Upstream** (`HuangAntimony/Hoshi-Reader-Android`, iOS reference in `reference/Hoshi-Reader-iOS`): merge regularly. Keep fork code in its own files and packages (`features/setup`, `features/anki/enrich`, …) and touch upstream files only at small hook points, so merges stay easy. For shared reader behavior, check how iOS/upstream does it before diverging. Upstream's `docs/` (architecture, validation, plans) was removed here; on merge, resolve modify/delete conflicts there with `git rm`.
 - **hoshi-card** (`third_party/hoshi-card`, or a sibling `../hoshi-card`): the card-enrichment library shared with chimahon.
 - **chimahon** (`steindekker/chimahon`): features flow both ways. Planned: chimahon creates the same Hoshi note-type cards as this app, and this app gets chimahon's OCR photo lookup for the dictionary. When porting, follow the other project's working implementation instead of reinventing it.
+- **kuma3-anki-app** (`steindekker/kuma3-anki-app`, upstream `Pedrubik2000/kuma3-anki-app`, sibling `../kuma3-anki-app`): Stein's fork of kuma3 Anki (AnkiDroid + FSRS-7 + RWKV-Instant, package `io.github.pedrubik2000.kuma3`). Supported as a first-class Anki client alongside official AnkiDroid and preferred during first-run setup when installed.
 
 Fork-specific internals (setup, hoshi-card, enrichment pack, Live) are summarized in `docs/FORK.md`. Everything else: read the code.
 

@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import moe.antimony.hoshi.features.anki.AnkiDroidClient
 import moe.antimony.hoshi.ui.UiText
 
 internal enum class SetupPhase { Welcome, Working, Finished }
@@ -28,13 +29,15 @@ internal data class SetupWelcomeUiState(
     val audioBytes: Long = 0L,
     val hasAudioServer: Boolean = false,
     val offlineAudio: Boolean = false,
-    val ankiDroidInstalled: Boolean = false,
+    val ankiClient: AnkiDroidClient? = null,
     val ankiResult: SetupAnkiResult? = null,
     val label: UiText? = null,
     val percent: Int? = null,
     val importing: Boolean = false,
     val failed: Boolean = false,
-)
+) {
+    val ankiDroidInstalled: Boolean get() = ankiClient != null
+}
 
 /** Hands the offline-audio download to WorkManager. */
 internal class SetupAudioScheduler @Inject constructor(
@@ -56,7 +59,7 @@ internal class SetupViewModel @Inject constructor(
         viewModelScope.launch {
             // A build without a setup catalog has nothing to offer.
             if (SetupCatalogConfig.DefaultUrl.isBlank() || repository.completed.first()) return@launch
-            _uiState.update { it.copy(visible = true, ankiDroidInstalled = anki.isAnkiDroidAvailable()) }
+            _uiState.update { it.copy(visible = true, ankiClient = anki.detectClient()) }
             loadCatalog()
         }
     }
@@ -110,8 +113,8 @@ internal class SetupViewModel @Inject constructor(
                 return@launch
             }
             val ankiResult = when {
-                !state.ankiDroidInstalled -> SetupAnkiResult.Unavailable
-                ankiPermissionGranted -> anki.connect()
+                state.ankiClient == null -> SetupAnkiResult.Unavailable
+                ankiPermissionGranted -> anki.connect(state.ankiClient)
                 else -> SetupAnkiResult.Failed
             }
             if (state.offlineAudio) audioScheduler.enqueue()

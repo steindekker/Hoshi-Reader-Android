@@ -22,18 +22,20 @@ import moe.antimony.hoshi.features.anki.AnkiNoteTypeSpec
 import moe.antimony.hoshi.features.anki.AnkiSettings
 import moe.antimony.hoshi.features.anki.AnkiSettingsRepository
 import moe.antimony.hoshi.features.anki.deckIn
+import moe.antimony.hoshi.features.anki.withAnkiDroidClient
 
 internal enum class SetupAnkiResult { Connected, Unavailable, Failed }
 
 /**
- * Connects the first-run card format to AnkiDroid once the database permission is granted:
+ * Connects the first-run card format to an installed AnkiDroid-compatible client (preferring
+ * kuma3 when installed, otherwise official AnkiDroid) once its database permission is granted:
  * finds the shipped Hoshi note type (creating it when the collection has none) and stores
  * the real deck and note-type ids. Existing field mappings are kept, so the user never has to
  * remap after setup. AnkiConnect users are left alone.
  */
 @Singleton
 internal class SetupAnkiConnector(
-    private val backend: AnkiBackend,
+    private val backendFor: (AnkiDroidClient) -> AnkiBackend,
     private val settings: AnkiSettingsRepository,
     private val spec: () -> AnkiNoteTypeSpec,
     private val ioDispatcher: CoroutineDispatcher,
@@ -45,34 +47,46 @@ internal class SetupAnkiConnector(
         settings: AnkiSettingsRepository,
         @IoDispatcher ioDispatcher: CoroutineDispatcher,
     ) : this(
-        backend = ankiDroidBackendFactory.create(AnkiDroidClient.AnkiDroid),
+        backendFor = ankiDroidBackendFactory::create,
         settings = settings,
         spec = { HoshiNoteType.spec(context) },
         ioDispatcher = ioDispatcher,
     )
 
-    fun isAnkiDroidAvailable(): Boolean = backend.isAvailable()
+    fun detectClient(): AnkiDroidClient? =
+        PreferredClients.firstOrNull { backendFor(it).isAvailable() }
 
-    suspend fun connect(): SetupAnkiResult = withContext(ioDispatcher) {
+    fun isAnkiDroidAvailable(): Boolean = detectClient() != null
+
+    suspend fun connect(client: AnkiDroidClient? = detectClient()): SetupAnkiResult = withContext(ioDispatcher) {
         if (settings.settings.first().backendKind != AnkiBackendKind.AnkiDroid) return@withContext SetupAnkiResult.Connected
+        val targetClient = client ?: return@withContext SetupAnkiResult.Unavailable
+        val backend = backendFor(targetClient)
         if (!backend.isAvailable()) return@withContext SetupAnkiResult.Unavailable
         try {
             val decks = backend.fetchDecks()
             if (decks.isEmpty()) return@withContext SetupAnkiResult.Failed
             var noteTypes = backend.fetchNoteTypes()
-            val existing = settings.settings.first().withSeamlessFormatIfUnmapped()
+            val existing = settings.settings.first().withAnkiDroidClient(targetClient).withSeamlessFormatIfUnmapped()
             val deck = existing.cardFormats.firstOrNull()?.deckIn(decks) ?: decks.first()
             val noteType = noteTypes.firstOrNull { it.name == AnkiFieldTemplates.HoshiNoteType }
                 ?: backend.createNoteType(spec(), deck)?.also { noteTypes = noteTypes + it }
                 ?: return@withContext SetupAnkiResult.Failed
-            settings.update { it.withConnectedNoteType(decks, noteTypes, deck, noteType) }
+            settings.update {
+                it.withAnkiDroidClient(targetClient)
+                    .withConnectedNoteType(decks, noteTypes, deck, noteType)
+            }
             SetupAnkiResult.Connected
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
-            runCatching { Log.w("SetupAnki", "Unable to connect AnkiDroid", error) }
+            runCatching { Log.w("SetupAnki", "Unable to connect ${targetClient.displayName}", error) }
             SetupAnkiResult.Failed
         }
+    }
+
+    private companion object {
+        val PreferredClients = listOf(AnkiDroidClient.Kuma3, AnkiDroidClient.AnkiDroid)
     }
 }
 

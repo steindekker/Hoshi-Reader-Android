@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import moe.antimony.hoshi.features.anki.AnkiBackend
 import moe.antimony.hoshi.features.anki.AnkiDeck
+import moe.antimony.hoshi.features.anki.AnkiDroidClient
 import moe.antimony.hoshi.features.anki.AnkiDuplicateScope
 import moe.antimony.hoshi.features.anki.AnkiFieldTemplates
 import moe.antimony.hoshi.features.anki.AnkiNoteType
@@ -72,8 +73,34 @@ class SetupAnkiConnectorTest {
         assertTrue(settings.state.value.cardFormats.isEmpty())
     }
 
+    @Test
+    fun kuma3IsPreferredWhenInstalledAndSelectedInSettings() = runBlocking {
+        val officialBackend = FakeBackend(decks, noteTypes = listOf(kinomoto), available = true)
+        val kuma3Backend = FakeBackend(decks, noteTypes = emptyList(), created = kinomoto, available = true)
+        val settings = FakeSettings(AnkiSettings(ankiDroidClient = AnkiDroidClient.AnkiDroid))
+        val connector = SetupAnkiConnector(
+            backendFor = { client ->
+                when (client) {
+                    AnkiDroidClient.Kuma3 -> kuma3Backend
+                    AnkiDroidClient.AnkiDroid -> officialBackend
+                }
+            },
+            settings = settings,
+            spec = { HoshiNoteType.spec { "" } },
+            ioDispatcher = Dispatchers.Unconfined,
+        )
+
+        assertEquals(AnkiDroidClient.Kuma3, connector.detectClient())
+        assertEquals(SetupAnkiResult.Connected, connector.connect())
+        assertEquals(AnkiDroidClient.Kuma3, settings.state.value.ankiDroidClient)
+        assertEquals(AnkiFieldTemplates.HoshiNoteType, kuma3Backend.createdSpec?.name)
+        assertNull(officialBackend.createdSpec)
+    }
+
     private fun connector(backend: AnkiBackend, settings: AnkiSettingsRepository) = SetupAnkiConnector(
-        backend = backend,
+        backendFor = { client ->
+            if (client == AnkiDroidClient.AnkiDroid) backend else FakeBackend(emptyList(), emptyList(), available = false)
+        },
         settings = settings,
         spec = { HoshiNoteType.spec { "" } },
         ioDispatcher = Dispatchers.Unconfined,
