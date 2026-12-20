@@ -3,6 +3,12 @@
 What's new and fixed in Hoshi Reader Android.
 Release notes before v1.3.0 are in [CHANGELOG_ARCHIVE.md](CHANGELOG_ARCHIVE.md).
 
+## [v1.13.1] - 2026-12-20
+
+### Changed
+
+- **Hoshi Anki card redesign**: updated the bundled `Hoshi` note type to the Washi Horizon layout with zero-jump front/back word alignment, colored pitch-accent contours above furigana, refined light/dark pitch palettes, slimmer sentence pitch underlines, and responsive uncropped media (under the definition on narrow screens, floated right with text wrap on inner/desktop screens).
+
 ## [v1.13.0] - 2026-12-20
 
 ### Added
