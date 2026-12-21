@@ -22,6 +22,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -45,6 +46,8 @@ import moe.antimony.hoshi.features.audio.LocalAudioRepository
 import moe.antimony.hoshi.features.audio.RemoteWordAudioRepository
 import moe.antimony.hoshi.features.dictionary.DictionaryImageRequestHandler
 import moe.antimony.hoshi.features.dictionary.LookupPopupAssets
+import moe.antimony.hoshi.features.dictionary.LookupPopupItem
+import moe.antimony.hoshi.features.dictionary.LookupPopupState
 import moe.antimony.hoshi.ui.theme.HoshiReaderTheme
 import org.json.JSONArray
 import org.json.JSONObject
@@ -65,6 +68,7 @@ class ReaderPageTurnWebViewTest {
     private lateinit var state: ReaderWebViewStateHolder
     private lateinit var web: HoshiReaderWebView
     private lateinit var sheet: ReaderPageSheet
+    private val popupFrames = mutableStateOf<List<ReaderLookupPopupFramePayload>>(emptyList())
     private var taps = 0
     private val host get() = requireNotNull(web.pageTurnHost)
     private val saved = mutableListOf<ReaderChapterPosition>()
@@ -441,6 +445,56 @@ class ReaderPageTurnWebViewTest {
     @Test fun curlReversesOnTheSameSheet() = checkRegrab(ReaderPageTurnAnimation.Curl)
     @Test fun cardReversesOnTheSameSheet() = checkRegrab(ReaderPageTurnAnimation.Card)
 
+    @Test fun curlContinuesAfterReversingAPage() = checkReturnFlick(ReaderPageTurnAnimation.Curl, crossing = false)
+    @Test fun cardContinuesAfterReversingAPage() = checkReturnFlick(ReaderPageTurnAnimation.Card, crossing = false)
+    @Test fun curlContinuesAfterReversingAChapter() = checkReturnFlick(ReaderPageTurnAnimation.Curl, crossing = true)
+    @Test fun cardContinuesAfterReversingAChapter() = checkReturnFlick(ReaderPageTurnAnimation.Card, crossing = true)
+
+    private fun checkReturnFlick(style: ReaderPageTurnAnimation, crossing: Boolean) {
+        reverseAndContinue(style, crossing)
+        compose.waitUntil(4_000) { main { !host.busy && !state.isWebViewRestoring } }
+        assertEquals(listOf(if (crossing) 0 else 1), saved.map { it.index })
+        painted("continued", if (crossing) RED else BLUE)
+        assertEquals("null", js("hoshiReader.turnPreview"))
+    }
+
+    @Test fun heldCardAfterReversalStartsOnTheRestoredPage() {
+        reverseAndContinue(ReaderPageTurnAnimation.Card, crossing = false, hold = true)
+        painted("held-after-return", GREEN or BLUE)
+        assertTrue(saved.isEmpty())
+        finish(.44f, cancel = true)
+        idle()
+        painted("return-cancelled", GREEN)
+        assertEquals("1", js("hoshiReader.currentPage()"))
+    }
+
+    private fun reverseAndContinue(style: ReaderPageTurnAnimation, crossing: Boolean, hold: Boolean = false) {
+        assumeTrue(ValueAnimator.areAnimatorsEnabled())
+        // Start on green. Blue is in the next chapter and red is on the previous page.
+        open(style, vertical = true, paragraphs = 0)
+        painted("return-origin", GREEN)
+        drag(crossing, .6f)
+        painted("return-outbound", if (crossing) GREEN or BLUE else RED or GREEN)
+        SystemClock.sleep(150)
+        main {
+            // Deliver both flicks in one batch so even a short Curl is still
+            // returning when the second flick finishes.
+            val now = SystemClock.uptimeMillis()
+            send(MotionEvent.ACTION_UP, .6f, time = now - 90)
+            sign = -sign
+            fun flick(start: Long, keepDown: Boolean = false) {
+                down = start
+                send(MotionEvent.ACTION_DOWN, 0f, time = start)
+                for (step in 1..4) send(MotionEvent.ACTION_MOVE, step * .06f, time = start + step * 8)
+                if (keepDown) send(MotionEvent.ACTION_MOVE, .44f, time = start + 40)
+                else send(MotionEvent.ACTION_UP, .3f, time = start + 40)
+                assertTrue(host.drawingTurn && saved.isEmpty())
+            }
+            flick(now - 85)
+            flick(now - 40, keepDown = hold)
+        }
+    }
+
     @Test fun aHeldReverseDragPicksUpTheCurlAtTheNewFinger() {
         assumeTrue(ValueAnimator.areAnimatorsEnabled())
         open(ReaderPageTurnAnimation.Curl, vertical = true, blockHeightVh = 90, margins = true)
@@ -528,6 +582,27 @@ class ReaderPageTurnWebViewTest {
             assertEquals(reports, reported.toList())
             main { assertEquals(null, sheet.position) }
         }
+    }
+
+    @Test fun paragraphBlankTapDismissesPopupBeforeTheNextTapAdvances() {
+        open(ReaderPageTurnAnimation.Off, vertical = false)
+        changeSettings { it.copy(paragraphMode = true, paragraphClickAdvance = true) }
+        val popup = LookupPopupItem(state = LookupPopupState(
+            selection = ReaderSelectionData("春", "春の夜", ReaderSelectionRect(100.0, 100.0, 18.0, 18.0), 0),
+            results = emptyList(), isVertical = false,
+        ))
+        val viewport = ReaderLookupPopupViewport(js("innerWidth").toDouble(), js("innerHeight").toDouble())
+        main { popupFrames.value = listOf(ReaderLookupPopupFramePayload.fromPopup(popup, 0, viewport)) }
+        compose.waitForIdle()
+
+        tapWindow(.05f, .05f)
+        compose.waitUntil(2_000) { popupFrames.value.isEmpty() }
+        assertEquals("Dismissing the lookup must keep the current page", "0", js("hoshiReader.currentPage()"))
+        idle()
+
+        tapWindow(.05f, .05f)
+        idle(1)
+        assertEquals("1", js("hoshiReader.currentPage()"))
     }
 
     @Test fun tapsDuringSettlementDoNotReachThePageOrItsControls() {
@@ -758,26 +833,87 @@ class ReaderPageTurnWebViewTest {
     @Test fun staleCurlNeverReplaysAfterSlowRestore() = checkCoveredRelease(ReaderPageTurnAnimation.Curl, expire = true)
     @Test fun staleCardNeverReplaysAfterSlowRestore() = checkCoveredRelease(ReaderPageTurnAnimation.Card, expire = true)
 
-    private fun checkCoveredRelease(style: ReaderPageTurnAnimation, expire: Boolean) {
-        assumeTrue(ValueAnimator.areAnimatorsEnabled())
-        open(style, vertical = true, singlePages = true)
-        var showPrimary: (() -> Unit)? = null
-        main { beforeVisible = { show, complete -> showPrimary = { show(complete) } } }
-        startChapterPair()
-        compose.waitUntil(4_000) { main { showPrimary != null && host.coveringChapter } }
+    @Test fun curlAcceptsSwipeStartingUnderChapterCover() =
+        checkCoveredRelease(ReaderPageTurnAnimation.Curl, expire = false, startUnderCover = true)
+    @Test fun cardAcceptsSwipeStartingUnderChapterCover() =
+        checkCoveredRelease(ReaderPageTurnAnimation.Card, expire = false, startUnderCover = true)
+    @Test fun swipeStartingUnderCoverExpiresFromLift() =
+        checkCoveredRelease(ReaderPageTurnAnimation.Curl, expire = true, startUnderCover = true)
+
+    private fun checkCoveredRelease(style: ReaderPageTurnAnimation, expire: Boolean, startUnderCover: Boolean = false) {
+        val show = holdChapterCover(style, startUnderCover = startUnderCover)
+        if (startUnderCover) drag(true, .48f)
         main {
             send(MotionEvent.ACTION_MOVE, .58f)
             finish(.58f)
         }
         if (expire) SystemClock.sleep(650)
-        main {
-            assertEquals(1, saved.size)
-            beforeVisible = null
-            requireNotNull(showPrimary)()
-        }
+        show()
         idle(if (expire) 1 else 2)
         painted("released-during-restore", if (expire) GREEN else BLUE)
         assertEquals(if (expire) listOf(1) else listOf(1, 2), saved.map { it.index })
+    }
+
+    // Hold the primary behind the visible preview so the second DOWN can
+    // reliably land on either side of the first animation's final frame.
+    private fun holdChapterCover(style: ReaderPageTurnAnimation, startUnderCover: Boolean = true): () -> Unit {
+        assumeTrue(ValueAnimator.areAnimatorsEnabled())
+        open(style, vertical = true, singlePages = true)
+        var showPrimary: (() -> Unit)? = null
+        main { beforeVisible = { show, complete -> showPrimary = { show(complete) } } }
+        if (startUnderCover) {
+            drag(true, .55f)
+            painted("first-drag", RED or GREEN)
+            finish(.55f)
+        } else {
+            startChapterPair()
+        }
+        compose.waitUntil(4_000) { main { showPrimary != null && host.coveringChapter && state.isWebViewRestoring } }
+        painted("covered", GREEN)
+        return {
+            main {
+                assertEquals(1, saved.size)
+                beforeVisible = null
+                requireNotNull(showPrimary)()
+            }
+        }
+    }
+
+    @Test fun tapStartingUnderCoverDoesNotReachRestoredChapter() {
+        val show = holdChapterCover(ReaderPageTurnAnimation.Curl)
+        js("window.taps = 0; window.hoshiSelection.selectText = () => { window.taps++; return null; }")
+        down = SystemClock.uptimeMillis()
+        send(MotionEvent.ACTION_DOWN, 0f, start = .5f)
+        show()
+        idle(1)
+        send(MotionEvent.ACTION_UP, 0f, start = .5f)
+        assertEquals("0", js("window.taps"))
+        assertEquals(0, taps)
+        tapWindow(.5f, .5f)
+        assertEquals("1", js("window.taps"))
+    }
+
+    @Test fun heldSwipeStartingUnderCoverCanBeCancelled() {
+        val show = holdChapterCover(ReaderPageTurnAnimation.Card)
+        drag(true, .48f)
+        show()
+        compose.waitUntil(4_000) { main { !state.isWebViewRestoring && host.drawingTurn } }
+        painted("held-after-cover", GREEN or BLUE)
+        finish(.48f, cancel = true)
+        idle(1)
+        painted("cancelled-after-cover", GREEN)
+    }
+
+    @Test fun reverseSwipeStartingUnderCoverStaysBlocked() {
+        val show = holdChapterCover(ReaderPageTurnAnimation.Curl)
+        drag(false, .46f)
+        show()
+        idle(1)
+        send(MotionEvent.ACTION_MOVE, .58f)
+        finish(.58f)
+        idle(1)
+        painted("blocked-reverse", GREEN)
+        assertEquals(0, taps)
     }
 
     @Test fun independentRestoreDropsAHeldChapterSwipe() {
@@ -1405,9 +1541,10 @@ class ReaderPageTurnWebViewTest {
                         readerSettings = state.effectiveSettings, chapterHighlightsJson = null, previewHighlights = previewHighlights,
                         chapterSasayakiCuesJson = null, onNavigatePage = ::navigate, onPageCuesReady = {},
                         sasayakiTextColor = 0xff000000, sasayakiBackgroundColor = 0xffffffff,
-                        onTextSelected = { _, _ -> taps++ }, onClearLookupPopup = {}, onReaderTapOutside = { taps++ },
+                        onTextSelected = { _, _ -> taps++ }, onClearLookupPopup = { popupFrames.value = emptyList() },
+                        onReaderTapOutside = { taps++; popupFrames.value = emptyList() },
                         onReaderInteraction = {}, onImageTapped = {}, onHighlightChanged = { _, _, _ -> },
-                        readerPopupBridgeHolder = bridge, readerPopupResourceHandler = popup, readerPopupFrames = emptyList(),
+                        readerPopupBridgeHolder = bridge, readerPopupResourceHandler = popup, readerPopupFrames = popupFrames.value,
                         fontManager = fonts, chromeBackdrop = { ReaderChromeBackdrop(0, 0, false) }, systemDark = false,
                     )
                     if (bottomChrome) {

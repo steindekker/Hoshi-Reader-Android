@@ -390,7 +390,9 @@ internal fun ChapterWebView(
                 }
             }
             fun shouldIgnoreReaderGestureEvent(event: MotionEvent): Boolean {
-                if (currentIsWebViewRestoring.value || webView.isNativeSelectionActive()) {
+                // A visible chapter cover owns input until the primary is ready.
+                // Its swipe listener can track the next drag without touching the DOM.
+                if ((currentIsWebViewRestoring.value && !host.coveringChapter) || webView.isNativeSelectionActive()) {
                     return true
                 }
                 val density = webView.resources.displayMetrics.density
@@ -436,7 +438,9 @@ internal fun ChapterWebView(
 
                             override fun onTap(x: Float, y: Float) {
                                 selectAt(x, y) {
-                                    if (readerSettings.viewMode == ReaderViewMode.Paginated && readerSettings.paragraphMode && readerSettings.paragraphClickAdvance) {
+                                    if (readerSettings.paragraphMode && readerSettings.paragraphClickAdvance &&
+                                        currentReaderPopupFrames.value.isEmpty()
+                                    ) {
                                         currentOnReaderInteraction.value()
                                         currentOnClearLookupPopup.value()
                                         currentOnNavigatePage.value(ReaderNavigationDirection.Forward, null)

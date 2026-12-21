@@ -350,6 +350,7 @@
     <string name="reader_behavior_app">App Behavior</string>
     <string name="reader_behavior_volume_keys_turn_pages">Volume Keys Turn Pages</string>
     <string name="reader_behavior_volume_keys_navigate_popup_terms">Volume Keys Navigate Popup Terms</string>
+    <string name="reader_behavior_volume_keys_navigate_library">Volume Keys Page Through Library</string>
     <string name="reader_behavior_volume_keys_seek_sasayaki">Volume Keys Control Audiobook / TTS</string>
     <string name="reader_behavior_reverse_volume_key_direction">Reverse Volume Key Direction</string>
     <string name="reader_behavior_exit_reader_on_first_back">Exit Reader on First Back</string>
@@ -574,6 +575,35 @@
     <string name="backup_importing" comment="ッツ backup import progress label, intentionally matching the generic importing progress text.">Importing…</string>
     <string name="advanced_audio">Word audio</string>
     <string name="advanced_sasayaki_audiobooks">Sasayaki (Audiobooks)</string>
+    <string name="advanced_external_lookup">URL Scheme &amp; External Lookup</string>
+    <string name="external_lookup_builder">Create a lookup link</string>
+    <string name="external_lookup_example" translatable="false">猫</string>
+    <string name="external_lookup_query">Word or sentence</string>
+    <string name="external_lookup_in_app">Open in Hoshi</string>
+    <string name="external_lookup_popup_hint">When off, results appear in a popup.</string>
+    <string name="external_lookup_app_hint">Show results in the Dictionary tab.</string>
+    <string name="external_lookup_empty_hint">With no text, the link opens the Dictionary search field.</string>
+    <string name="external_lookup_copy">Copy full URL</string>
+    <string name="external_lookup_copied">URL copied.</string>
+    <string name="external_lookup_copy_failed">Unable to copy the URL.</string>
+    <string name="external_lookup_test">Test link</string>
+    <string name="external_lookup_test_hint">Adds this lookup to history.</string>
+    <string name="external_lookup_test_failed">Unable to open the lookup link.</string>
+    <string name="external_lookup_follow_profile">Use the current profile</string>
+    <string name="external_lookup_profile_hint">Choose a profile above to include its ID. Its language and dictionaries apply until you close the popup or search. Omit profile to use the current one.</string>
+    <string name="external_lookup_missing_profile">The profile in this link is unavailable. Choose a profile and create a new link.</string>
+    <string name="external_lookup_active_profile">Lookup profile · %1$s</string>
+    <string name="external_lookup_parameters">URL parameters</string>
+    <string name="external_lookup_text_hint">The word or sentence to look up, for example text=食べる. Leave it blank to open Dictionary without searching.</string>
+    <string name="external_lookup_mode_hint">By default, results appear in a popup. Add mode=app to open them in Hoshi.</string>
+    <string name="external_lookup_template_hint">For custom links in other apps, replace the value after text= with the app’s selected text variable. Use URL encoding for spaces and symbols like &amp; or #.</string>
+    <string name="external_lookup_actions">Look up text without a link</string>
+    <string name="external_lookup_selection">Text selection</string>
+    <string name="external_lookup_selection_hint">Select text in another app and tap “%1$s”. You may find it under More.</string>
+    <string name="external_lookup_share_hint">Share plain text with %1$s.</string>
+    <string name="external_lookup_translate">Translate</string>
+    <string name="external_lookup_translate_hint">If Translate lets you choose an app, select %1$s to look up the text.</string>
+    <string name="external_lookup_actions_hint">These actions show a popup over the current app. Hoshi saves lookups from other apps in Dictionary history.</string>
     <string name="audio_sources">Sources</string>
     <string name="audio_add_source">Add Source</string>
     <string name="audio_name">Name</string>
@@ -948,9 +978,9 @@
     <string name="statistics_edit_hours">Hours</string>
     <string name="statistics_edit_minutes">Minutes</string>
     <string name="statistics_range_all" comment="All reading statistics, distinct from Anki handlebar categories.">All</string>
-    <string name="statistics_average_change_week_format">%1$s%% from previous week</string>
-    <string name="statistics_average_change_month_format">%1$s%% from previous month</string>
-    <string name="statistics_average_change_year_format">%1$s%% from previous year</string>
+    <string name="statistics_average_change_week_format">%1$s%% vs. prior week</string>
+    <string name="statistics_average_change_month_format">%1$s%% vs. prior month</string>
+    <string name="statistics_average_change_year_format">%1$s%% vs. prior year</string>
     <string name="statistics_current_streak">Current streak</string>
     <string name="statistics_longest_streak">Longest streak</string>
     <string name="statistics_best_day">Best day</string>
@@ -961,8 +991,9 @@
         <item quantity="other">of %1$d days read</item>
     </plurals>
     <string name="statistics_goal_clock_format">%1$d:%2$02d</string>
-    <string name="statistics_goal_characters_link_format">/ %1$s character goal</string>
-    <string name="statistics_goal_minutes_link_format">/ %1$d-minute goal</string>
+    <string name="statistics_today_clock">Duration (m:ss)</string>
+    <string name="statistics_goal_limit_format">/ %1$s</string>
+    <string name="statistics_goal_percent_format">%1$d%%</string>
     <string name="statistics_history_short_date_pattern">MMM d</string>
     <string name="statistics_history_since_format">since %1$s</string>
     <string name="statistics_reading_time">Reading Time</string>
@@ -972,8 +1003,8 @@
     <string name="statistics_chart_hours_format">%1$sh</string>
     <string name="statistics_show_more_books">Show More</string>
     <string name="statistics_heatmap_month_year_pattern">yyyy/M</string>
-    <string name="statistics_period_daily_average_format">%1$s Daily Average</string>
-    <string name="statistics_period_monthly_average_format">%1$s Monthly Average</string>
+    <string name="statistics_period_daily_average">Daily Average</string>
+    <string name="statistics_period_monthly_average">Monthly Average</string>
     <string name="statistics_range_all_time" comment="Dashboard period caption, independent of the Reader statistics summary.">All Time</string>
     <string name="statistics_heatmap_less">Less</string>
     <string name="statistics_heatmap_more" comment="Upper endpoint of the reading intensity scale, distinct from the More action.">More</string>
@@ -1069,7 +1100,6 @@
     <string name="sasayaki_transcription_light_description">Uses fewer device resources and usually takes longer.</string>
     <string name="sasayaki_transcription_balanced_description">The default preset balances transcription time and device load.</string>
     <string name="sasayaki_transcription_fast_description">Uses more device resources. Transcription may finish sooner, and your device may get warmer.</string>
-    <string name="statistics_sessions_heading">Sessions</string>
     <string name="sync_provider">Provider</string>
     <string name="sync_provider_ttu">ッツ/yatsu</string>
     <string name="sync_hoshi_description">Sync your library between Hoshi Reader devices.</string>
@@ -1582,6 +1612,9 @@
     <string name="sync_queue_waiting_section" comment="Drive file transfer queue">Waiting</string>
     <string name="sync_queue_failed_section" comment="Drive file transfer queue">Failed</string>
     <string name="dictionary_history_title">Lookup history</string>
+    <string name="dictionary_history_today" comment="Day heading in lookup history.">Today</string>
+    <string name="dictionary_history_yesterday">Yesterday</string>
+    <string name="dictionary_history_earlier" comment="Lookup history from versions that did not record dates.">Earlier</string>
     <string name="dictionary_history_clear_confirm">Clear all lookup history?</string>
     <string name="dictionary_history_load_failed">Failed to load lookup history</string>
     <string name="dictionary_history_save_failed">Failed to save lookup history</string>
@@ -1592,6 +1625,7 @@
     <string name="reader_paragraph_max_sentences">Max Sentences per Page</string>
     <string name="reader_paragraph_sentence_limit_off" comment="Paragraph sentence-limit slider value; intentionally matches other off labels.">Off</string>
     <string name="reader_paragraph_split_dialogue">Split up Dialogue</string>
+    <string name="reader_paragraph_center_text">Center Text</string>
     <string name="reader_paragraph_text_animation">Animation</string>
     <string name="reader_paragraph_text_speed">Text Speed</string>
     <string name="reader_paragraph_text_speed_value">%1$d/s</string>

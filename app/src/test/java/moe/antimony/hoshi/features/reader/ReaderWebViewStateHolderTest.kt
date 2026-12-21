@@ -67,6 +67,21 @@ class ReaderWebViewStateHolderTest {
     }
 
     @Test
+    fun ordinaryRestoreRepaintsOnlyAnUnchangedCueInTheInstalledChapter() {
+        val cue = PendingSasayakiCue(sasayakiProgressCue(80), true, SasayakiCueRevealSource.NaturalPlayback)
+        val next = cue.copy(cue = sasayakiProgressCue(120))
+        assertEquals(
+            """window.hoshiReader.highlightSasayakiCue("cue", false)""",
+            readerSasayakiRestoreHighlight(cue, null, 0),
+        )
+        assertEquals(readerSasayakiRestoreHighlight(cue, null, 0),
+            readerSasayakiRestoreHighlight(cue.copy(reveal = false), null, 0))
+        assertNull(readerSasayakiRestoreHighlight(null, null, 0))
+        assertNull(readerSasayakiRestoreHighlight(cue, next, 0))
+        assertNull(readerSasayakiRestoreHighlight(cue, null, 1))
+    }
+
+    @Test
     fun rendererRecoveryPreservesUnfinishedCueLandingButDoesNotRevealCompletedCue() {
         val cue = PendingSasayakiCue(sasayakiProgressCue(80), true, SasayakiCueRevealSource.DirectJump)
         val queued = cue.copy(cue = sasayakiProgressCue(120))
@@ -728,6 +743,24 @@ class ReaderWebViewStateHolderTest {
         }
         val continuous = ReaderSettings(viewMode = ReaderViewMode.Continuous, paragraphMode = true)
         assertEquals(continuous.readerContentReloadKey(), continuous.copy(eInkMode = true).readerContentReloadKey())
+    }
+
+    @Test
+    fun centeringReloadsOnlyPaginatedParagraphsAtTheDisplayedPosition() = runTest {
+        val settings = ReaderSettings(paragraphMode = true)
+        val holder = ReaderWebViewStateHolder(settings, ReaderChapterPosition(1, 0.1))
+        for (center in listOf(false, true)) {
+            holder.markWebViewRestored()
+            holder.recordDisplayedProgress(0.35)
+            val epoch = holder.webViewRestoreEpoch
+            holder.syncSettings(settings.copy(centerText = center))
+            assertEquals(ReaderChapterPosition(1, 0.35), holder.readerPosition.loadPosition)
+            assertEquals(epoch + 1, holder.webViewRestoreEpoch)
+            assertTrue(holder.isWebViewRestoring)
+        }
+        for (inactive in listOf(ReaderSettings(), settings.copy(viewMode = ReaderViewMode.Continuous))) {
+            assertEquals(inactive.readerContentReloadKey(), inactive.copy(centerText = false).readerContentReloadKey())
+        }
     }
 
     @Test

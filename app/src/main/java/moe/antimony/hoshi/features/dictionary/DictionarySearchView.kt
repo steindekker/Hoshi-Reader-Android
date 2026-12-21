@@ -8,6 +8,7 @@ import android.annotation.SuppressLint
 import android.view.MotionEvent
 import android.webkit.WebView
 import androidx.activity.compose.BackHandler
+import android.widget.Toast
 import moe.antimony.hoshi.ui.theme.HoshiWebView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -63,6 +64,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.intl.Locale
 import androidx.compose.ui.text.intl.LocaleList
@@ -101,6 +103,7 @@ import moe.antimony.hoshi.features.reader.ReaderSettings
 import moe.antimony.hoshi.features.reader.androidPixelsToCssPixels
 import moe.antimony.hoshi.features.reader.readerLookupPopupIframeUrl
 import moe.antimony.hoshi.navigation.LocalMainShellLayoutSpec
+import moe.antimony.hoshi.profiles.ProfileState
 import moe.antimony.hoshi.ui.HoshiSearchField
 import moe.antimony.hoshi.ui.asString
 import moe.antimony.hoshi.ui.rememberSyncedTextFieldState
@@ -162,6 +165,7 @@ internal fun DictionarySearchView(
     session: DictionarySearchSession,
     isActive: Boolean,
     readerSettings: ReaderSettings,
+    profileState: ProfileState,
     modifier: Modifier = Modifier,
     focusRequestKey: Int = 0,
     pendingLookupRequest: PendingDictionaryLookupRequest? = null,
@@ -178,13 +182,12 @@ internal fun DictionarySearchView(
     val ankiViewModel: AnkiViewModel = hiltViewModel()
     val uiState by rememberDictionarySearchState(session, searchViewModel)
     val historyState by searchViewModel.historyState.collectAsStateWithLifecycle()
-    if (isActive) DictionaryLookupHistoryError(historyState.operationError, searchViewModel::dismissHistoryError)
+    if (isActive) DictionaryLookupError(historyState.operationError, searchViewModel::dismissHistoryError)
     val ankiUiState by ankiViewModel.popupUiState.collectAsStateWithLifecycle()
     var ankiOperationError by remember { mutableStateOf<Throwable?>(null) }
     var ankiSynchronizationWarning by remember { mutableStateOf<Throwable?>(null) }
     AnkiOperationErrorDialog(ankiOperationError) { ankiOperationError = null }
     AnkiOperationErrorDialog(ankiSynchronizationWarning, R.string.anki_sync_failed) { ankiSynchronizationWarning = null }
-    val profileState by appContainer.profileRepository.state.collectAsStateWithLifecycle()
     var rootIframeAtTop by session.rootAtTop
     var childHistories by session.childHistories
     val iframeHostWebView = session.webView
@@ -199,11 +202,11 @@ internal fun DictionarySearchView(
     var suppressAutomaticFocus by remember {
         mutableStateOf(pendingLookupRequest?.query?.isNotBlank() == true)
     }
-    val dictionaryRepository = appContainer.dictionaryRepository
     val fontManager = appContainer.readerFontManager
     val fontLibraryState by fontManager.libraryState.collectAsStateWithLifecycle()
     val fontFaceCss = remember(fontManager, fontLibraryState.revision) { fontManager.popupFontFaceCss() }
-    val rootContentLanguageProfile = profileState.effectiveContentLanguageProfile
+    val lookupProfile = uiState.lookupProfile?.let { profileState.profileById(it.id) }
+    val rootContentLanguageProfile = lookupProfile?.contentLanguageProfile ?: profileState.effectiveContentLanguageProfile
     val readerPopupBridgeHolder = session.bridge
     val popupDarkMode = LocalHoshiDarkTheme.current
     val popupOptions = dictionarySearchPopupOptions(
@@ -276,13 +279,13 @@ internal fun DictionarySearchView(
     val readerPopupIframeUrl = remember(readerPopupIframeDocument) {
         readerLookupPopupIframeUrl(readerPopupIframeDocument.hashCode())
     }
-    val readerPopupResourceHandler = remember(context, assets, fontManager, appContainer.audioRequestHandler, dictionaryRepository) {
+    val readerPopupResourceHandler = remember(context, assets, fontManager, appContainer.audioRequestHandler, searchViewModel) {
         ReaderLookupPopupResourceHandler(
             context = context.applicationContext,
             assets = assets,
             fontManager = fontManager,
             audioRequestHandler = appContainer.audioRequestHandler,
-            imageRequestHandler = DictionaryImageRequestHandler(dictionaryRepository::dictionaryMedia),
+            imageRequestHandler = DictionaryImageRequestHandler(searchViewModel::dictionaryMedia),
             iframeDocument = { currentReaderPopupIframeDocument.value },
         )
     }
@@ -341,7 +344,18 @@ internal fun DictionarySearchView(
         rootIframeAtTop = true
         searchViewModel.runLookup()
     }
-    LaunchedEffect(profileState.effectiveProfile.id) {
+    LaunchedEffect(focusRequestKey) {
+        if (focusRequestKey != initialFocusRequestKey) {
+            suppressAutomaticFocus = false
+        }
+    }
+    LaunchedEffect(uiState.lookupProfile, lookupProfile) {
+        if (uiState.lookupProfile != null && lookupProfile == null) session.clearLookup()
+    }
+    // The retained tab can receive a link before it becomes visible. Sync the shell's
+    // current profile first so a delayed profile change cannot clear the new lookup.
+    LaunchedEffect(isActive, profileState.effectiveProfile.id, pendingLookupRequest?.requestId) {
+        if (!isActive) return@LaunchedEffect
         if (session.profileId != profileState.effectiveProfile.id) {
             session.profileId = profileState.effectiveProfile.id
             childHistories = emptyMap()
@@ -349,18 +363,17 @@ internal fun DictionarySearchView(
             pullDistancePx = 0f
         }
         searchViewModel.onEffectiveProfileChanged(profileState.effectiveProfile.id)
-    }
-    LaunchedEffect(focusRequestKey) {
-        if (focusRequestKey != initialFocusRequestKey) {
-            suppressAutomaticFocus = false
-        }
-    }
-    LaunchedEffect(pendingLookupRequest?.requestId) {
         val request = pendingLookupRequest ?: return@LaunchedEffect
+        val profile = request.profileId?.let(profileState::profileById)
+        if (request.profileId != null && profile == null) {
+            Toast.makeText(context, R.string.external_lookup_missing_profile, Toast.LENGTH_LONG).show()
+            onPendingLookupConsumed()
+            return@LaunchedEffect
+        }
         childHistories = emptyMap()
         rootIframeAtTop = true
         pullDistancePx = 0f
-        searchViewModel.applyExternalLookup(request.query)
+        searchViewModel.applyExternalLookup(request.query, profile)
         when (dictionaryExternalLookupFocus(request.query)) {
             DictionaryExternalLookupFocus.Request -> {
                 suppressAutomaticFocus = false
@@ -391,10 +404,6 @@ internal fun DictionarySearchView(
 
     fun popupById(popupId: String): LookupPopupItem? =
         uiState.popups.firstOrNull { it.id == popupId }
-
-    fun miningContextForPopup(popupId: String) =
-        if (popupId == DictionarySearchRootPopupId) searchViewModel.rootMiningContext()
-        else popupById(popupId)?.state?.ankiContext
 
     fun resultKeyForPopup(popupId: String): String? {
         val state = searchViewModel.uiState.value
@@ -483,7 +492,7 @@ internal fun DictionarySearchView(
             }
             is ReaderLookupPopupBridgeMessage.MineEntry -> {
                 val messageId = message.messageId ?: return
-                val miningContext = miningContextForPopup(message.popupId) ?: return
+                val miningContext = searchViewModel.miningContextForPopup(message.popupId) ?: return
                 ankiViewModel.mineEntryWithResultAsync(
                     message.formatId, message.payloadJson, miningContext,
                     onWarning = {},
@@ -517,14 +526,14 @@ internal fun DictionarySearchView(
             }
             is ReaderLookupPopupBridgeMessage.DuplicateCheck -> {
                 val messageId = message.messageId ?: return
-                val miningContext = miningContextForPopup(message.popupId) ?: return
+                val miningContext = searchViewModel.miningContextForPopup(message.popupId) ?: return
                 ankiViewModel.duplicateStatesAsync(message.valuesByHandlebar.withAnkiMiningContext(miningContext)) { states ->
                     replyIframeMessage(message.popupId, messageId, readerPopupAnkiDuplicatesJson(states))
                 }
             }
             is ReaderLookupPopupBridgeMessage.ShowNotes -> {
                 val messageId = message.messageId ?: return
-                val miningContext = miningContextForPopup(message.popupId) ?: return
+                val miningContext = searchViewModel.miningContextForPopup(message.popupId) ?: return
                 ankiViewModel.showNotesAsync(
                     message.formatId,
                     message.valuesByHandlebar.withAnkiMiningContext(miningContext),
@@ -759,6 +768,7 @@ internal fun DictionarySearchView(
                     focusRequestKey to localFocusRequestKey
                 },
                 contentLanguageProfile = rootContentLanguageProfile,
+                lookupProfileName = lookupProfile?.name,
                 modifier = Modifier.fillMaxWidth().background(hoshiSurfaces.page)
                     .onSizeChanged { searchBarHeightPx = it.height },
             )
@@ -772,7 +782,8 @@ internal fun DictionarySearchView(
                     suppressAutomaticFocus = true
                     focusManager.clearFocus(force = true)
                     keyboardController?.hide()
-                    searchViewModel.applyExternalLookup(text)
+                    searchViewModel.updateQuery(text)
+                    searchViewModel.runLookup()
                 },
                 onDelete = searchViewModel::deleteHistory,
                 onClear = searchViewModel::clearHistory,
@@ -1016,6 +1027,7 @@ private fun DictionarySearchTopBar(
     onOpenPhotoOcr: () -> Unit,
     focusRequestKey: Any?,
     contentLanguageProfile: ContentLanguageProfile,
+    lookupProfileName: String?,
     modifier: Modifier = Modifier,
 ) {
     val focusRequester = remember { FocusRequester() }
@@ -1024,49 +1036,61 @@ private fun DictionarySearchTopBar(
     val field = rememberSyncedTextFieldState(query, onQueryChange, scrollState)
 
     val focusManager = LocalFocusManager.current
-    Row(
-        modifier = modifier,
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        HoshiSearchField(
-            state = field,
-            expandOnFocus = LocalMainShellLayoutSpec.current?.expandSearchOnFocus == true,
-            modifier = Modifier.weight(1f),
-            active = active,
-            onOpen = onOpen,
-            contentLanguageProfile = contentLanguageProfile,
-            placeholder = stringResource(R.string.dictionary_search_placeholder),
-            onSubmit = onSubmit,
-            onClear = onClear,
-            onClose = onClose,
-            inputModifier = Modifier.focusRequester(focusRequester)
-                .onPreviewKeyEvent { event ->
-                    if (event.type == KeyEventType.KeyUp && event.key == Key.Enter) {
-                        focusManager.clearFocus()
-                        onSubmit()
-                        true
-                    } else false
-                },
-            textStyle = dictionarySearchTextStyle(
-                baseStyle = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurface,
-                contentLanguageProfile = contentLanguageProfile,
-            ),
-            scrollState = scrollState,
-        )
-        FilledTonalIconButton(
-            onClick = onOpenPhotoOcr,
-            modifier = Modifier.testTag("dictionary_photo_ocr_button"),
-            colors = IconButtonDefaults.filledTonalIconButtonColors(
-                containerColor = SearchBarDefaults.collapsedContainedSearchBarColor,
-                contentColor = hoshiSurfaces.content,
-            ),
+    Column(modifier) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Icon(
-                imageVector = Icons.Rounded.PhotoCamera,
-                contentDescription = stringResource(R.string.photo_ocr_title),
-                modifier = Modifier.size(20.dp),
+            HoshiSearchField(
+                state = field,
+                expandOnFocus = LocalMainShellLayoutSpec.current?.expandSearchOnFocus == true,
+                modifier = Modifier.weight(1f),
+                active = active,
+                onOpen = onOpen,
+                contentLanguageProfile = contentLanguageProfile,
+                placeholder = stringResource(R.string.dictionary_search_placeholder),
+                onSubmit = onSubmit,
+                onClear = onClear,
+                onClose = onClose,
+                inputModifier = Modifier.focusRequester(focusRequester)
+                    .onPreviewKeyEvent { event ->
+                        if (event.type == KeyEventType.KeyUp && event.key == Key.Enter) {
+                            focusManager.clearFocus()
+                            onSubmit()
+                            true
+                        } else false
+                    },
+                textStyle = dictionarySearchTextStyle(
+                    baseStyle = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    contentLanguageProfile = contentLanguageProfile,
+                ),
+                scrollState = scrollState,
+            )
+            FilledTonalIconButton(
+                onClick = onOpenPhotoOcr,
+                modifier = Modifier.testTag("dictionary_photo_ocr_button"),
+                colors = IconButtonDefaults.filledTonalIconButtonColors(
+                    containerColor = SearchBarDefaults.collapsedContainedSearchBarColor,
+                    contentColor = hoshiSurfaces.content,
+                ),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.PhotoCamera,
+                    contentDescription = stringResource(R.string.photo_ocr_title),
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
+        if (lookupProfileName != null) {
+            Text(
+                stringResource(R.string.external_lookup_active_profile, lookupProfileName),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 6.dp),
             )
         }
     }

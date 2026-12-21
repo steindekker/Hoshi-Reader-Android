@@ -353,6 +353,7 @@ data class AnkiMiningContext(
     val screenshotPath: String? = null,
     /** The Live cue whose audio the bridge cuts for {sentence-audio}. */
     val sentenceAudio: AnkiLiveCueRef? = null,
+    val loadDictionaryMedia: ((DictionaryMedia) -> ByteArray?)? = null,
 )
 
 internal fun Map<String, String>.withAnkiMiningContext(context: AnkiMiningContext): Map<String, String> =

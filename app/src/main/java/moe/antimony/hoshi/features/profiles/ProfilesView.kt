@@ -1,13 +1,17 @@
 package moe.antimony.hoshi.features.profiles
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.plus
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material.icons.Icons
@@ -24,7 +28,6 @@ import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
@@ -35,6 +38,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -42,8 +46,12 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import moe.antimony.hoshi.R
+import moe.antimony.hoshi.ui.AddFabSize
 import moe.antimony.hoshi.ui.ErrorDetailsText
+import moe.antimony.hoshi.ui.HoshiAddFab
 import moe.antimony.hoshi.ui.asString
+import moe.antimony.hoshi.ui.fabScroll
+import moe.antimony.hoshi.ui.rememberFabScrollState
 import moe.antimony.hoshi.content.ContentLanguageProfile
 import moe.antimony.hoshi.features.settings.SectionTitle
 import moe.antimony.hoshi.features.settings.SettingsDetailScaffold
@@ -53,6 +61,8 @@ import moe.antimony.hoshi.profiles.HoshiProfile
 import moe.antimony.hoshi.profiles.ProfileState
 import moe.antimony.hoshi.features.settings.SettingsGroup
 import moe.antimony.hoshi.features.settings.SettingsItem
+import moe.antimony.hoshi.features.settings.SettingsPageMargin
+import moe.antimony.hoshi.features.settings.settingsRowShapes
 import moe.antimony.hoshi.features.settings.SettingsPagePadding
 import androidx.compose.ui.draw.clip
 
@@ -109,37 +119,38 @@ private fun ProfilesContent(
         onClose = onClose,
         modifier = modifier,
     ) { contentPadding, loadedState ->
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(contentPadding),
-            contentPadding = SettingsPagePadding,
-            verticalArrangement = Arrangement.spacedBy(SettingsGroupSpacing),
-        ) {
-            item {
-                ActiveProfileSection(
-                    state = loadedState,
-                    onActivateGlobal = onActivateGlobal,
-                )
-            }
-            items(loadedState.profileLanguageGroups(), key = { it.language.dictionaryLanguageId }) { group ->
-                LanguageProfileSection(
-                    group = group,
-                    onEdit = { profile -> editingProfile = profile },
-                    onDelete = { profile -> deletingProfile = profile },
-                    onSetPrimary = { profile ->
-                        onSetPrimary(group.language.dictionaryLanguageId, profile.id)
-                    },
-                )
-            }
-            item {
-                TextButton(
-                    onClick = { creatingProfile = true },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(stringResource(R.string.profiles_create))
+        val listState = rememberLazyListState()
+        val fab = rememberFabScrollState(listState)
+        Box(Modifier.fillMaxSize().padding(contentPadding).fabScroll(fab)) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = SettingsPagePadding + PaddingValues(bottom = AddFabSize + SettingsPageMargin),
+                verticalArrangement = Arrangement.spacedBy(SettingsGroupSpacing),
+            ) {
+                item {
+                    ActiveProfileSection(
+                        state = loadedState,
+                        onActivateGlobal = onActivateGlobal,
+                    )
+                }
+                items(loadedState.profileLanguageGroups(), key = { it.language.dictionaryLanguageId }) { group ->
+                    LanguageProfileSection(
+                        group = group,
+                        onEdit = { profile -> editingProfile = profile },
+                        onDelete = { profile -> deletingProfile = profile },
+                        onSetPrimary = { profile ->
+                            onSetPrimary(group.language.dictionaryLanguageId, profile.id)
+                        },
+                    )
                 }
             }
+            HoshiAddFab(
+                label = R.string.profiles_create,
+                modifier = Modifier.align(Alignment.BottomEnd).padding(SettingsPageMargin),
+                visible = fab.visible,
+                onClick = { creatingProfile = true },
+            )
         }
     }
 
@@ -272,7 +283,7 @@ private fun ProfileSelectionRow(
             )
         },
         trailingContent = profileActions(onEdit, onDelete),
-        modifier = Modifier.clip(ListItemDefaults.shapes().shape)
+        modifier = Modifier.clip(settingsRowShapes().shape)
             .selectable(
                 selected = selected,
                 onClick = onSelected,

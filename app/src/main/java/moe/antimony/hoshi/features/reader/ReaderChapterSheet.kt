@@ -39,7 +39,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -56,7 +55,6 @@ import moe.antimony.hoshi.ui.hoshiSingleLineTextFieldLineLimits
 import moe.antimony.hoshi.ui.rememberSyncedTextFieldState
 import moe.antimony.hoshi.ui.theme.LocalHoshiEInkMode
 import moe.antimony.hoshi.ui.theme.hoshiContainerBorder
-import moe.antimony.hoshi.ui.theme.hoshiContainerOutline
 import moe.antimony.hoshi.ui.theme.hoshiSurfaces
 
 @Composable
@@ -70,7 +68,7 @@ internal fun ReaderGoToBookHeader(
 ) {
     val colors = MaterialTheme.colorScheme
     val eInkMode = LocalHoshiEInkMode.current
-    val compact = LocalWindowInfo.current.containerDpSize.height < 480.dp
+    val compact = isReaderSheetHeightCompact()
     Card(
         modifier = modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.extraLarge,
@@ -174,7 +172,6 @@ internal fun ReaderChapterListRow(
             .fillMaxWidth()
             .clip(shape)
             .background(if (isCurrent) selectedColor else hoshiSurfaces.group)
-            .hoshiContainerOutline(shape)
             .selectable(selected = isCurrent, role = Role.RadioButton, onClick = onClick)
             .heightIn(min = 48.dp)
             .padding(
