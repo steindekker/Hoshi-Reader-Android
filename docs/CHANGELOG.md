@@ -3,6 +3,12 @@
 What's new and fixed in Hoshi Reader Android.
 Release notes before v1.3.0 are in [CHANGELOG_ARCHIVE.md](CHANGELOG_ARCHIVE.md).
 
+## [v1.13.2] - 2026-12-21
+
+### Changed
+
+- **Hoshi Anki card polish**: scaled the `Hoshi` note type to 130% (with a slightly trimmer expression size and larger pitch contours), locked front/back sentence layout to zero pixel shift with Japanese kinsoku punctuation gluing, switched sentence pitch bars to alternative patterns only (taking precedence over the target word underline on multi-accent words), tightened sentence line spacing, and aligned the `例文` toggle with a hanging `+` indicator.
+
 ## [v1.13.1] - 2026-12-20
 
 ### Changed
